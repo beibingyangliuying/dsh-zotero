@@ -88,8 +88,16 @@ const QMODES = ['everything', 'titleCreatorYear']
 /** The sort fields the library documents, and the direction it accepts. */
 const SORT_FIELDS = ['dateModified', 'dateAdded', 'date', 'title', 'creator']
 const SORT_DIRECTIONS = ['asc', 'desc']
-/** The sources one retrieval ranks; annotations are deliberately absent until the reader needs them. */
-const RETRIEVAL_SOURCES = ['abstract', 'notes', 'fulltext']
+/**
+ * The sources one retrieval ranks.
+ *
+ * Annotations are the owner's own reading marks: a highlight and the comment beside it are evidence of
+ * what the owner already judged worth keeping, so they rank beside the text rather than behind it.
+ * They are fetched separately, because the plain children list of an attachment does not carry them
+ * (measured 2026-11-26: `/items/<attachment>/children` answered 0 rows for a PDF holding five
+ * annotations, while the same call with `?itemType=annotation` answered all five).
+ */
+const RETRIEVAL_SOURCES = ['abstract', 'notes', 'fulltext', 'annotations']
 /** Word segmentation for BM25; locale-neutral, so a Chinese abstract is not one long token. */
 const WORD_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'word' })
 /** The library's own maximum page size for /items. */
@@ -130,6 +138,40 @@ const PDF_TOOL = fileURLToPath(new URL('./zotero-pdf.mjs', import.meta.url))
 /** The two programs a missing reference is handed to, named the same way. */
 const WRITE_TOOL = fileURLToPath(new URL('./zotero-write.mjs', import.meta.url))
 const METADATA_TOOL = fileURLToPath(new URL('./metadata.mjs', import.meta.url))
+
+/**
+ * The URI Zotero itself registers for one item - the one a click opens.
+ *
+ * `itemRef` is this tool's own grammar for replaying a library API call
+ * (`zotero://user/0/item/<key>`); Zotero's application scheme spells the library differently, and only
+ * these forms select anything when clicked. A read prints both: the ref for a later write, this one
+ * for the reader.
+ *
+ * @param {string} key The item key.
+ * @param {{type: string, id: number}} [library] The library.
+ * @returns {string} `zotero://select/library/items/<key>` or `zotero://select/groups/<id>/items/<key>`.
+ */
+export function itemUri(key, library = PERSONAL_LIBRARY) {
+  return library.type === 'group'
+    ? `zotero://select/groups/${library.id}/items/${key}`
+    : `zotero://select/library/items/${key}`
+}
+
+/**
+ * The URI that opens one attachment's file, at a page when one is known.
+ *
+ * @param {string} key The attachment key.
+ * @param {number|null} page A 1-based page number, or null to open the file where it was left.
+ * @param {{type: string, id: number}} [library] The library.
+ * @returns {string} `zotero://open-pdf/library/items/<key>[?page=N]`.
+ */
+export function attachmentUri(key, page, library = PERSONAL_LIBRARY) {
+  const base =
+    library.type === 'group'
+      ? `zotero://open-pdf/groups/${library.id}/items/${key}`
+      : `zotero://open-pdf/library/items/${key}`
+  return Number.isInteger(page) && page > 0 ? `${base}?page=${page}` : base
+}
 
 /**
  * What one search row IS, and which record it belongs to.
@@ -480,7 +522,9 @@ const USAGE =
   '                                  # term, --headings lists the note\'s own headings with their offsets\n' +
   '       node tools/zotero-read.mjs --fulltext <key> [--attachment <key>] [--offset N] [--limit N] [--grep TERM]\n' +
   '       node tools/zotero-read.mjs --retrieve <key> --query "<terms>" [--passages N]\n' +
-  '                                  [--sources abstract,notes,fulltext]\n' +
+  '                                  [--sources abstract,notes,fulltext,annotations]\n' +
+  '                                  # annotations are the owner\'s highlights and the comments beside them;\n' +
+  '                                  # every passage ends with the zotero:// link that opens it\n' +
   '       node tools/zotero-read.mjs --locate <key>   # the best attachment: a local path or a web URL\n' +
   '       node tools/zotero-read.mjs --collections | --collection <key> [--all-rows] | --tags\n' +
   '       node tools/zotero-read.mjs --changes [--since N]   # baseline, or what changed after a version\n' +
@@ -1052,6 +1096,7 @@ async function runSearch(options) {
           records: groups.map((group) => ({
             key: group.parentKey,
             ref: itemRef(group.parentKey, options.library),
+            open: itemUri(group.parentKey, options.library),
             matchScope: matchScope(group),
             contentOnly: !matchScope(group).includes('metadata'),
             sources: group.sources,
@@ -1121,6 +1166,7 @@ async function runSearch(options) {
         : `${source.kind} ${source.key}${source.contentType ? ` (${source.contentType})` : ''}`,
     )
     console.log(`   hit  : ${parts.join(' · ')}`)
+    console.log(`   open : ${itemUri(group.parentKey, options.library)}`)
     if (!matchScope(group).includes('metadata')) {
       console.log("   only : answered by its file's text, not by the record's own row - no claim about its title here")
       if (metadataMentions(record, options.value)) {
@@ -1200,6 +1246,7 @@ async function runItem(options) {
         {
           key,
           ref: itemRef(key, options.library),
+          open: itemUri(key, options.library),
           library: options.library,
           citation: citationFields(data),
           data,
@@ -1214,6 +1261,7 @@ async function runItem(options) {
   }
   console.log(`item       : ${key}  [${data.itemType}]  "${data.title ?? ''}"`)
   console.log(`ref        : ${itemRef(key, options.library)}`)
+  console.log(`open       : ${itemUri(key, options.library)}`)
   console.log(`creators   : ${describeCreators(data.creators)}`)
   console.log(`date       : ${data.date ?? '(none)'}`)
   for (const line of citationLines(data)) console.log(line)
@@ -1756,6 +1804,7 @@ async function runItems(options) {
                   key: entry.key,
                   ok: true,
                   ref: itemRef(entry.key, options.library),
+                  open: itemUri(entry.key, options.library),
                   citation: citationFields(entry.data),
                   data: entry.data,
                 }
@@ -1778,6 +1827,7 @@ async function runItems(options) {
     console.log(`${index + 1}. ${entry.key}  ${yearOf(data.date) || '????'}  [${data.itemType ?? 'unknown'}]  ${data.title || '(no title)'}`)
     const authors = shortCreators(data.creators)
     if (authors) console.log(`   by   : ${authors}`)
+    console.log(`   open : ${itemUri(entry.key, options.library)}`)
     const citation = citationFields(data)
     const venue = citation.venue ?? citation.publisher ?? ''
     if (venue) console.log(`   venue: ${venue}`)
@@ -1846,6 +1896,7 @@ async function runFulltext(options) {
         {
           key,
           ref: itemRef(key, library),
+          open: attachmentUri(attachmentKey, null, library),
           attachmentRef: attachmentRef(attachmentKey, library),
           source,
           coverage,
@@ -1869,6 +1920,7 @@ async function runFulltext(options) {
 
   console.log(`item   : ${key}  "${record.title ?? ''}"`)
   console.log(`ref    : ${itemRef(key, library)}`)
+  console.log(`open   : ${attachmentUri(attachmentKey, null, library)}`)
   console.log(`source : attachment ${source.key}  ${source.contentType || 'unknown type'}  ${source.linkMode}`)
   if (others.length > 0) {
     console.log(
@@ -1956,6 +2008,40 @@ async function runLocate(options) {
 }
 
 /**
+ * Every annotation on one attachment, paged.
+ *
+ * `/items/<attachment>/children` answers 0 rows for a file that carries annotations - only the
+ * `itemType=annotation` filter returns them (measured 2026-11-26 on Zotero 10.0.8). The endpoint caps
+ * a page at 100, so the caller gets all of them, not the first page.
+ *
+ * @param {string} key The attachment key.
+ * @param {{library?: {type: string, id: number}}} [options] The library.
+ * @returns {Promise<object[]>} The annotation records' data.
+ */
+export async function annotationsOf(key, { library = PERSONAL_LIBRARY } = {}) {
+  const marks = []
+  for (let start = 0; ; start += 100) {
+    const { rows, total } = await paginatedJson(
+      `${libraryPrefix(library)}/items/${key}/children?itemType=annotation&limit=100&start=${start}&format=json`,
+    )
+    marks.push(...rows.map((row) => row.data ?? row))
+    if (rows.length < 100) break
+    if (total > 0 && marks.length >= total) break
+  }
+  return marks.filter((mark) => mark.itemType === 'annotation')
+}
+
+/** The 1-based page an annotation sits on, read from its stored position; null when it cannot be read. */
+export function annotationPage(position) {
+  try {
+    const parsed = JSON.parse(String(position ?? ''))
+    return Number.isInteger(parsed.pageIndex) ? parsed.pageIndex + 1 : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Rank the abstract, the notes and the indexed full text against one question.
  *
  * Every passage keeps its source: which attachment or note it came from, and its offsets in that
@@ -1999,11 +2085,19 @@ async function runRetrieve(options) {
     }
   }
 
+  // One children request answers both questions below. Annotations are collected from EVERY
+  // attachment, not from the one full text would pick: the owner's marks sit on whichever file the
+  // owner read, and a record holding a PDF and an EPUB can carry marks on either.
+  let childrenPromise = null
+  const childrenOnce = () =>
+    (childrenPromise ??=
+      record.itemType === 'attachment' ? Promise.resolve([]) : childrenOf(key, { library }))
+
   if (wanted.has('fulltext')) {
     attachment =
       record.itemType === 'attachment'
         ? { key, contentType: record.contentType ?? '', linkMode: record.linkMode ?? '', title: record.title ?? '' }
-        : pickAttachment(await childrenOf(key, { library }))
+        : pickAttachment(await childrenOnce())
     if (!attachment) {
       skipped.push('fulltext')
     } else {
@@ -2028,18 +2122,52 @@ async function runRetrieve(options) {
     }
   }
 
+  // An annotation is short enough to be one document: the highlighted sentence and, when the owner
+  // wrote one, the comment - both in the same passage, because a comment without its quote is a remark
+  // about nothing a reader can find again. The page and the file it sits in travel with the passage.
+  if (wanted.has('annotations')) {
+    const files =
+      record.itemType === 'attachment'
+        ? [{ key }]
+        : (await childrenOnce())
+            .filter((child) => child.data?.itemType === 'attachment')
+            .map((child) => ({ key: child.key }))
+    for (const file of files) {
+      for (const mark of await annotationsOf(file.key, { library })) {
+        const selected = String(mark.annotationText ?? '').trim()
+        const comment = String(mark.annotationComment ?? '').trim()
+        const text = [selected, comment ? `comment: ${comment}` : ''].filter(Boolean).join('\n')
+        if (text === '') continue
+        push({
+          source: 'annotation',
+          sourceRef: attachmentRef(file.key, library),
+          offsets: { from: 0, to: text.length },
+          text,
+          pageLabel: mark.annotationPageLabel || '',
+          annotationType: mark.annotationType ?? '',
+          open: attachmentUri(file.key, annotationPage(mark.annotationPosition), library),
+        })
+      }
+    }
+  }
+
   const matches = rankPassages(documents, query, { limit: documents.length })
   const evidence = matches.slice(0, options.passages).map((document) => ({
     ...document,
     score: Number(document.score.toFixed(4)),
+    open: document.open ?? itemUri(key, library),
   }))
   const truncated = matches.length > evidence.length
   if (wanted.has('abstract') && !documents.some((document) => document.source === 'abstract')) skipped.push('abstract')
   if (wanted.has('notes') && !documents.some((document) => document.source === 'note')) skipped.push('notes')
+  if (wanted.has('annotations') && !documents.some((document) => document.source === 'annotation')) {
+    skipped.push('annotations')
+  }
   const counts = {
     abstract: documents.filter((document) => document.source === 'abstract').length,
     notes: documents.filter((document) => document.source === 'note').length,
     fulltext: documents.filter((document) => document.source === 'fulltext').length,
+    annotations: documents.filter((document) => document.source === 'annotation').length,
   }
 
   if (options.json) {
@@ -2047,6 +2175,7 @@ async function runRetrieve(options) {
       JSON.stringify(
         {
           ref: itemRef(key, library),
+          open: itemUri(key, library),
           query,
           sources: [...wanted],
           attachmentRef: attachment ? attachmentRef(attachment.key, library) : undefined,
@@ -2066,7 +2195,9 @@ async function runRetrieve(options) {
   console.log(`item   : ${key}  "${record.title ?? ''}"`)
   console.log(`ref    : ${itemRef(key, library)}`)
   console.log(`query  : "${query}"`)
-  console.log(`sources: ${[...wanted].join(' · ')}  (abstract ${counts.abstract} · notes ${counts.notes} chunk(s) · fulltext ${counts.fulltext} chunk(s))`)
+  console.log(
+    `sources: ${[...wanted].join(' · ')}  (abstract ${counts.abstract} · notes ${counts.notes} chunk(s) · fulltext ${counts.fulltext} chunk(s) · annotations ${counts.annotations})`,
+  )
   if (coverage) {
     console.log(
       `covered: ${coverage.indexedPages ?? '?'} of ${coverage.totalPages ?? '?'} indexed pages` +
@@ -2085,9 +2216,11 @@ async function runRetrieve(options) {
   }
   console.log('')
   evidence.forEach((document, index) => {
-    const where = document.source === 'fulltext' ? document.sourceRef : document.sourceRef
+    // A passage says where to read it: an annotation opens the PDF at its page, everything else
+    // selects the record.
+    const page = document.pageLabel ? ` page ${document.pageLabel}` : ''
     console.log(
-      `${index + 1}. [${document.source} ${where} @${document.offsets.from}-${document.offsets.to}]  score ${document.score}`,
+      `${index + 1}. [${document.source}${page} ${document.sourceRef} @${document.offsets.from}-${document.offsets.to}]  score ${document.score}  ·  ${document.open}`,
     )
     console.log(document.text.trim())
     console.log('')

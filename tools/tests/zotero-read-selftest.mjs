@@ -14,6 +14,8 @@
 //   * `collections` is a bare string when there is one, and `tags` is `[{tag}]`;
 //   * `date` is free text ("09/2019"), so a year is found in it, never sliced out of it.
 import {
+  annotationPage,
+  attachmentUri,
   buildCollectionTree,
   chunkText,
   citationFields,
@@ -25,6 +27,7 @@ import {
   findPassages,
   groupHits,
   itemForJson,
+  itemUri,
   matchScope,
   metadataMentions,
   noteHeadings,
@@ -498,11 +501,34 @@ const retrieval = parseArgs(['--retrieve', 'k', '--query', 'retrieval', '--passa
 check(retrieval.mode === 'retrieve' && retrieval.query === 'retrieval', 'a retrieval parses its question')
 check(retrieval.passages === 2, 'the passage count parses')
 check(retrieval.sources.join(',') === 'abstract,notes', 'the source list parses')
-check(parseArgs(['--retrieve', 'k', '--query', 'x']).sources.join(',') === 'abstract,notes,fulltext', 'all three sources are the default')
+check(
+  parseArgs(['--retrieve', 'k', '--query', 'x']).sources.join(',') === 'abstract,notes,fulltext,annotations',
+  'the annotations rank with the text, so all four sources are the default',
+)
 throws('a retrieval without a query is refused', () => parseArgs(['--retrieve', 'k']))
 throws('a query outside --retrieve is refused', () => parseArgs(['--item', 'k', '--query', 'x']))
-throws('an unknown source is refused', () => parseArgs(['--retrieve', 'k', '--query', 'x', '--sources', 'annotations']))
+throws('an unknown source is refused', () => parseArgs(['--retrieve', 'k', '--query', 'x', '--sources', 'highlights']))
 throws('zero passages is refused', () => parseArgs(['--retrieve', 'k', '--query', 'x', '--passages', '0']))
+
+// A deep link is only useful if it is the one Zotero itself registers: the tool's own ref grammar
+// spells the library differently and opens nothing when clicked.
+check(itemUri('ABCD1234') === 'zotero://select/library/items/ABCD1234', 'the personal library deep link is the one Zotero opens')
+check(
+  itemUri('ABCD1234', { type: 'group', id: 42 }) === 'zotero://select/groups/42/items/ABCD1234',
+  'a group library deep link names the group',
+)
+check(attachmentUri('ATT00001') === 'zotero://open-pdf/library/items/ATT00001', 'an attachment opens where it was left')
+check(
+  attachmentUri('ATT00001', 7) === 'zotero://open-pdf/library/items/ATT00001?page=7',
+  'a known page is carried into the open link',
+)
+check(
+  attachmentUri('ATT00001', 7, { type: 'group', id: 42 }) === 'zotero://open-pdf/groups/42/items/ATT00001?page=7',
+  'a group attachment keeps the group and the page',
+)
+check(annotationPage('{"pageIndex":4,"rects":[[1,2,3,4]]}') === 5, 'a zero-based page index becomes a 1-based page')
+check(annotationPage('not json') === null, 'a position that does not parse names no page')
+check(annotationPage(undefined) === null, 'a missing position names no page')
 
 // --- structure, changes and the library marker ----------------------------------------------------
 

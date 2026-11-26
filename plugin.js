@@ -36,7 +36,7 @@ const PACKAGE_ROOT = fileURLToPath(new URL('./', import.meta.url))
 const CATALOG = [
   {
     program: 'zotero-read',
-    purpose: 'read the library: full-text search, one item or note, batch reads by key, every record of one item type, BM25 passages, collections, item-type schema, change cursor, DOI lookup (widened by the registered title when the identifier matches nothing), and reference reconciliation against BibTeX/JSON',
+    purpose: "read the library: full-text search, one item or note, batch reads by key, every record of one item type, BM25 passages over the abstract, notes, full text and the owner's annotations, collections, item-type schema, change cursor, DOI lookup (widened by the registered title when the identifier matches nothing), reference reconciliation against BibTeX/JSON, and a zotero:// link for every record it prints",
     example: ['--search', 'seismic risk', '--limit', '10'],
   },
   {

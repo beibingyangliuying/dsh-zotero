@@ -32,7 +32,7 @@ preset 用 `import.meta.resolve('@beibingyangliuying/dsh-zotero/tools-dir')` 取
 ## 安装
 
 ```console
-dsh plugin --profile web add github:beibingyangliuying/dsh-zotero#v0.4.2
+dsh plugin --profile web add github:beibingyangliuying/dsh-zotero#v0.5.0
 ```
 
 它是 `dsh-autoresearch` 的 **peer**（pnpm 不允许 git 解析的子依赖），所以先装它、再装 preset。
@@ -42,7 +42,7 @@ dsh plugin --profile web add github:beibingyangliuying/dsh-zotero#v0.4.2
 
 | 文件 | 用途 |
 |---|---|
-| `zotero-read.mjs` | 检索、读条目、批量读、按类型枚举整类记录、参考文献对账、全文切片、合集与标签、DOI 查询（零命中时回查登记处标题） |
+| `zotero-read.mjs` | 检索、读条目、批量读、按类型枚举整类记录、批注进检索证据、参考文献对账、全文切片、合集与标签、DOI 查询（零命中时回查登记处标题）；每条结果附 `zotero://` 深链 |
 | `zotero-write.mjs` | 新增条目（DOI / arXiv / 手工字段 / 笔记），默认 dry run |
 | `zotero-edit.mjs` | 字段、作者表与标签编辑（可批量，也可按每条各自的取值走 plan 文件）、单条记录删除（附件是永久删除，先列出要抹掉的文件）、回收站记录连文件永久清掉、回收站恢复、改笔记、删库级标签 |
 | `zotero-remark.mjs` | 只换 remark 那一行，必须背出旧值 |
