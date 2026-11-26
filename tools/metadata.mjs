@@ -703,6 +703,21 @@ export function abstractLine(work, limit = DEFAULT_ABSTRACT_CHARS) {
 }
 
 /**
+ * Whether the answered DOI differs from the asked one by more than letter case.
+ *
+ * The DOI handle system is case-insensitive, and publishers register the same DOI in more than one
+ * case; comparing as sent flagged 11 of 12 correct answers as substitutions, which trains a reader to
+ * ignore the one flag that is meant to stop a wrong record being written into the library.
+ *
+ * @param {string} answered The DOI the record carries.
+ * @param {string} asked The DOI the caller asked for, already normalized.
+ * @returns {boolean} True when the two name different works.
+ */
+export function doiDiffers(answered, asked) {
+  return answered !== '' && asked !== '' && answered.toLowerCase() !== asked.toLowerCase()
+}
+
+/**
  * One work record as lines a report can quote.
  *
  * @param {object} work A normalized record.
@@ -714,7 +729,7 @@ export function formatWork(work, context) {
   const lines = [
     `mode     : work record (${work.source})`,
     `asked    : ${asked}`,
-    `answered : ${work.doi}${work.doi !== '' && asked !== '' && work.doi !== asked ? '   <- DIFFERENT from the DOI asked for; quote both' : ''}`,
+    `answered : ${work.doi}${doiDiffers(work.doi, asked) ? '   <- DIFFERENT from the DOI asked for; quote both' : ''}`,
     `title    : ${work.title || '(no title in this record)'}`,
     `year     : ${work.year ?? 'unknown'}`,
     `venue    : ${work.venue || '(none in this record)'}`,

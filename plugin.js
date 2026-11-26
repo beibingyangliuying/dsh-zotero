@@ -36,7 +36,7 @@ const PACKAGE_ROOT = fileURLToPath(new URL('./', import.meta.url))
 const CATALOG = [
   {
     program: 'zotero-read',
-    purpose: 'read the library: full-text search, one item or note, batch reads by key, BM25 passages, collections, item-type schema, change cursor, DOI lookup (widened by the registered title when the identifier matches nothing), and reference reconciliation against BibTeX/JSON',
+    purpose: 'read the library: full-text search, one item or note, batch reads by key, every record of one item type, BM25 passages, collections, item-type schema, change cursor, DOI lookup (widened by the registered title when the identifier matches nothing), and reference reconciliation against BibTeX/JSON',
     example: ['--search', 'seismic risk', '--limit', '10'],
   },
   {
@@ -46,7 +46,7 @@ const CATALOG = [
   },
   {
     program: 'zotero-edit',
-    purpose: "change fields, the whole creator list, or tags on one or more items; move one record to the trash, restore trashed items, rewrite a note, or delete library tags; a dry run unless --write is given",
+    purpose: "change fields, the whole creator list, or tags on one or more items, or on many records each with its own values from a plan file; move one record to the trash (an attachment is erased for good, its stored file with it), restore trashed items, erase a trashed record and its files, rewrite a note, or delete library tags; a dry run unless --write is given",
     example: ['--item', 'ABCD1234', '--set', 'title=A new title', '--write'],
   },
   {

@@ -99,6 +99,9 @@ const DEFAULT_LIMIT = 10
 const DEFAULT_READ_LIMIT = 12_000
 /** A ceiling on `--limit` in fulltext mode, where the unit is characters rather than rows. */
 const MAX_READ_LIMIT = 100_000
+/** A type listing pages through the library, so it may print more than one page of 100. */
+const DEFAULT_ENUMERATION_LIMIT = 100
+const MAX_ENUMERATION_LIMIT = 1_000
 /** How many keys one multi-get may ask for. */
 const MULTI_GET_CHUNK = 50
 const ATTACHMENT_PREFERENCE = ['application/pdf', 'application/epub+zip', 'text/html']
@@ -468,6 +471,10 @@ const USAGE =
   '                                  [--sort FIELD] [--direction asc|desc] [--item-type TYPE] [--trash]\n' +
   '                                  # qmode=everything also matches a file\'s text and note bodies; such a hit is\n' +
   '                                  # marked "only : content": it shows the term is in the file, not in the metadata\n' +
+  '       node tools/zotero-read.mjs --item-type <type> [--limit N] [--offset N] [--sort FIELD]\n' +
+  '                                  # every record of one type: the filter alone, without a query. The\n' +
+  '                                  # library leaves trashed records out of its type index, so the\n' +
+  '                                  # listing is live records only.\n' +
   '       node tools/zotero-read.mjs --item <key> [--offset N] [--limit N] [--grep TERM | --headings]\n' +
   '                                  # a note prints its body; --grep reads the paragraphs that mention a\n' +
   '                                  # term, --headings lists the note\'s own headings with their offsets\n' +
@@ -491,7 +498,8 @@ const USAGE =
   '       (8 s, and a failure simply answers nothing) - an empty DOI field hides a held record often.\n' +
   '       --match prints, under each MISSING reference, the command that would fetch and create it - a\n' +
   '       dry run; add --write to the printed command to create the record.\n' +
-  '       --limit counts ROWS for a search (at most 100, the library\'s page size) and CHARACTERS for a\n' +
+  '       --limit counts ROWS for a search (at most 100, the library\'s page size) or a type listing (at\n' +
+  '       most 1000, paging 100 at a time) and CHARACTERS for a\n' +
   '       read (default 12000, at most 100000). A note costs its own length on every read, so --headings\n' +
   '       and then --offset is the cheap way into one section of a long one.\n' +
   '       --json reports a record with its children\'s metadata only: a child note\'s stored body is left\n' +
@@ -668,15 +676,30 @@ export function parseArgs(argv) {
         throw new UsageError(`unrecognised argument '${flag}'`)
     }
   }
-  if (!options.mode) throw new UsageError('pass one mode (--search, --item, --items, --fulltext, --retrieve, --locate, --collections, --collection, --tags, --changes, --item-types, --item-fields, --saved-searches, --find-doi, --match)')
+  if (!options.mode && options.itemType !== '') {
+    // A type on its own is a question a reader asks constantly - "which attachments are web snapshots?",
+    // "list the preprints" - and with `--search` the type is only a filter on a query. The mode is the
+    // same flag without a query, so nothing has to be remembered beyond the flag itself.
+    options.mode = 'items-of-type'
+    options.value = options.itemType
+  }
+  if (!options.mode) throw new UsageError('pass one mode (--search, --item, --items, --fulltext, --retrieve, --locate, --collections, --collection, --tags, --changes, --item-types, --item-fields, --saved-searches, --find-doi, --match, --item-type <type> alone)')
   try {
     options.library = parseLibrary(options.libraryRaw)
   } catch (error) {
     throw new UsageError(error.message)
   }
   const searchOnly = options.sort !== '' || options.direction !== '' || options.itemType !== '' || options.trash
-  if (searchOnly && options.mode !== 'search') {
-    throw new UsageError('--sort, --direction, --item-type and --trash apply to --search only')
+  if (searchOnly && options.mode !== 'search' && options.mode !== 'items-of-type') {
+    throw new UsageError('--sort, --direction, --item-type and --trash apply to --search or to --item-type <type> alone')
+  }
+  if (options.mode === 'items-of-type' && options.trash) {
+    // Measured on Zotero 10.0.8: `itemType=attachment&includeTrashed=1` answers 500 rows with the Trash
+    // and 500 without it, while the library holds 5 trashed attachments. The type index leaves trashed
+    // records out, so a flag that promised to add them would be a lie told by the tool, not the library.
+    throw new UsageError(
+      '--trash does not apply to --item-type: the library leaves trashed records out of its type index, so this listing cannot include them. Read a trashed record by key with --item <key>.',
+    )
   }
   const retrievalOnly = options.query !== '' || options.passagesGiven || options.sourcesRaw !== ''
   if (options.mode === 'retrieve') {
@@ -724,9 +747,13 @@ export function parseArgs(argv) {
   }
   // `--item` counts characters too, because a note's body is what an item read of a note returns.
   const reading = options.mode === 'fulltext' || options.mode === 'item'
-  options.limit = reading ? DEFAULT_READ_LIMIT : DEFAULT_LIMIT
+  const listing = options.mode === 'items-of-type'
+  options.limit = reading ? DEFAULT_READ_LIMIT : listing ? DEFAULT_ENUMERATION_LIMIT : DEFAULT_LIMIT
   if (options.limitRaw !== undefined) {
-    options.limit = integer('limit', options.limitRaw, { min: 1, max: reading ? MAX_READ_LIMIT : MAX_LIMIT })
+    options.limit = integer('limit', options.limitRaw, {
+      min: 1,
+      max: reading ? MAX_READ_LIMIT : listing ? MAX_ENUMERATION_LIMIT : MAX_LIMIT,
+    })
   }
   if (options.format !== '' && options.mode !== 'match') {
     throw new UsageError('--format says how to read a --match file; it applies to --match only')
@@ -1045,6 +1072,13 @@ async function runSearch(options) {
     options.trash ? 'trashed included' : '',
   ].filter(Boolean)
   if (filters.length > 0) console.log(`filter  : ${filters.join(' · ')}`)
+  if (options.trash && options.qmode !== 'everything') {
+    // Measured on Zotero 10.0.8: "IEEE" answers 113 rows with --trash and 113 without it, and a trashed
+    // title answers 0 either way. The Trash is not in the title/creator index, so the flag is a no-op
+    // there and saying "trashed included" would claim rows that are not in the answer.
+    console.log('note    : titleCreatorYear answers the same with and without --trash on this build; the')
+    console.log('          Trash is not in that index. qmode=everything is the mode that adds trashed rows.')
+  }
   console.log(
     `scope   : total ${total} · rows ${rows.length} · records ${groups.length} · limit ${options.limit}` +
       (rows.length < total ? '  (the total is the library\'s, the rows are this page)' : ''),
@@ -2601,6 +2635,92 @@ async function runCollectionScreening(options) {
   )
 }
 
+/**
+ * Every record of one item type, in pages of the library's own maximum.
+ *
+ * The rows are the library's list rows (key + data), not search hits: an attachment carries its
+ * `linkMode`, `contentType` and `parentItem` only here, which is exactly what telling a stored PDF
+ * from an imported web snapshot needs.
+ *
+ * @param {object} options Parsed flags; `value` is the item type, the rest filter or page it.
+ * @returns {Promise<void>} Prints the listing, or `--json`'s object.
+ */
+async function runItemsOfType(options) {
+  const records = []
+  let total = 0
+  while (records.length < options.limit) {
+    const want = Math.min(MAX_LIMIT, options.limit - records.length)
+    const params = new URLSearchParams({
+      itemType: options.value,
+      limit: String(want),
+      start: String(options.offset + records.length),
+      format: 'json',
+    })
+    if (options.sort) params.set('sort', options.sort)
+    if (options.direction) params.set('direction', options.direction)
+    const { rows, total: reported } = await paginatedJson(`${libraryPrefix(options.library)}/items?${params}`)
+    total = reported
+    records.push(...rows)
+    if (rows.length < want) break
+  }
+
+  if (options.json) {
+    console.log(
+      JSON.stringify(
+        {
+          itemType: options.value,
+          library: options.library,
+          total,
+          offset: options.offset,
+          shown: records.length,
+          records: records.map((row) => ({
+            key: row.key,
+            ref: itemRef(row.key, options.library),
+            record: row.data,
+          })),
+        },
+        null,
+        2,
+      ),
+    )
+    return
+  }
+
+  const filters = [options.sort ? `sort=${options.sort}${options.direction ? `/${options.direction}` : ''}` : ''].filter(Boolean)
+  console.log(`type    : ${options.value}`)
+  if (filters.length > 0) console.log(`filter  : ${filters.join(' · ')}`)
+  console.log(
+    `scope   : total ${total} · shown ${records.length} · offset ${options.offset} · limit ${options.limit}` +
+      (records.length < total ? `  (the total is the library's, the rows are this page)` : ''),
+  )
+  if (records.length === 0) {
+    console.log(`\n0 records of type '${options.value}'. This is an answer, not a failure.`)
+    return
+  }
+  if (options.offset + records.length < total) {
+    console.log(
+      `next    : node tools/zotero-read.mjs --item-type ${options.value} --offset ${options.offset + records.length} --limit ${options.limit}   # the next page`,
+    )
+  }
+  console.log('')
+  records.forEach((row, index) => {
+    const record = row.data ?? {}
+    const year = yearOf(record.date)
+    console.log(
+      `${options.offset + index + 1}. ${row.key}  ${year || '????'}  [${record.itemType ?? options.value}]  ${record.title || '(no title on this record)'}`,
+    )
+    const authors = shortCreators(record.creators)
+    if (authors) console.log(`   by   : ${authors}`)
+    const filing = [
+      record.parentItem ? `filed under ${record.parentItem}` : '',
+      record.linkMode ?? '',
+      record.contentType ?? '',
+    ].filter(Boolean)
+    if (filing.length > 0) console.log(`   file : ${filing.join('  ')}`)
+    if (record.deleted) console.log('   state: in the Trash')
+  })
+}
+
 async function runTags(options) {
   const { rows, total } = await paginatedJson(`${libraryPrefix(options.library)}/tags?format=json&limit=100`)
   const tags = rows.map((row) => ({
@@ -2641,6 +2761,7 @@ async function main() {
     'find-doi': runFindDoi,
     items: runItems,
     match: runMatch,
+    'items-of-type': runItemsOfType,
   }
   await modes[options.mode](options)
 }

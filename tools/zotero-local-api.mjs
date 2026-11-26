@@ -755,7 +755,12 @@ async function applyPatch({ gate, path, readCurrent, patch, apply, beforeWrite =
     return { applied: false, conflict: true, status: 0, detail: '', before: fresh, after: null }
   }
   beforeWrite?.()
-  const res = await gate.write('PATCH', path, patch, { 'If-Unmodified-Since-Version': String(fresh.version) })
+  // An attachment is never versioned by this library: its version stays 0 however often it is read. A
+  // `If-Unmodified-Since-Version: 0` header would therefore guard nothing while reading like a guard,
+  // so it is left off and the caller is told that the re-read above was the whole staleness check.
+  const unversioned = !(fresh.version > 0)
+  const headers = unversioned ? {} : { 'If-Unmodified-Since-Version': String(fresh.version) }
+  const res = await gate.write('PATCH', path, patch, headers)
   if (res.status === 412) {
     const current = await readCurrent()
     return {

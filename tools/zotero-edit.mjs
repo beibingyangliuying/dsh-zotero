@@ -39,15 +39,18 @@ import {
   createWriteGate,
   creatorTypesForType,
   fieldNamesForType,
+  filePathFrom,
   getJson,
   isWriteAccepted,
   libraryVersion,
+  localRequest,
   mayHaveLanded,
   normalizeTags,
   patchItem,
   readItem,
   reportUnconfirmed,
 } from './zotero-local-api.mjs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Refusal, UsageError, reportFailure, reportHelp, wantsHelp } from './refusal.mjs'
@@ -184,14 +187,27 @@ export function parseSetFlags(assignments) {
     const split = assignment.indexOf('=')
     if (split === -1) throw new UsageError(`--set takes field=value, got '${assignment}'`)
     const field = assignment.slice(0, split).trim()
-    const value = assignment.slice(split + 1)
-    if (REFUSED_FIELDS[field]) throw new UsageError(`--set cannot change '${field}': ${REFUSED_FIELDS[field]}`)
-    if (!EDITABLE_FIELDS.includes(field)) {
-      throw new UsageError(`--set takes one of ${EDITABLE_FIELDS.join(', ')}, got '${field}'`)
-    }
-    fields[field] = value
+    assertEditableField(field, '--set')
+    fields[field] = assignment.slice(split + 1)
   }
   return fields
+}
+
+/**
+ * Refuse a field this tool does not own, naming either the reason or the fields it does own.
+ *
+ * One function for `--set` and for a `--patch-file` entry, because two copies of this rule drift:
+ * the second copy is how a refused field gets written through the other door.
+ *
+ * @param {string} field The field name a caller asked to change.
+ * @param {string} source The flag the name came from, used in the refusal.
+ * @throws {UsageError} For a refused field or a field outside {@link EDITABLE_FIELDS}.
+ */
+export function assertEditableField(field, source = '--set') {
+  if (REFUSED_FIELDS[field]) throw new UsageError(`${source} cannot change '${field}': ${REFUSED_FIELDS[field]}`)
+  if (!EDITABLE_FIELDS.includes(field)) {
+    throw new UsageError(`${source} takes one of ${EDITABLE_FIELDS.join(', ')}, got '${field}'`)
+  }
 }
 
 /**
@@ -339,10 +355,12 @@ export function resolveAction(options) {
     options.note ? 'note' : '',
     options.purgeTags.length > 0 ? 'purge' : '',
     options.delete ? 'delete' : '',
+    options.patchFile !== '' ? 'patch' : '',
+    options.purgeTrash.length > 0 ? 'purge-trash' : '',
   ].filter(Boolean)
   if (chosen.length === 0) {
     throw new UsageError(
-      'pass one action: --set/--set-creators/--add-tag/--remove-tag, --restore, --delete, --note with --text, or --purge-tag',
+      'pass one action: --set/--set-creators/--add-tag/--remove-tag, --restore, --delete, --note with --text, --purge-tag, --patch-file, or --purge-trash',
     )
   }
   if (chosen.length > 1) throw new UsageError(`pass ONE action, not ${chosen.join(' + ')}`)
@@ -358,6 +376,101 @@ export function resolveAction(options) {
   return action
 }
 
+/**
+ * The patches a `--patch-file` plan holds, validated before any record is read. Pure.
+ *
+ * The plan exists because `--item k1,k2,k3 --set field=value` sends ONE value to every record: a
+ * batch that restores a different URL, DOI, or title per record was N processes, each of which could
+ * half-succeed. A plan is one process whose changes are still per-record, so a failure in the middle
+ * is the same fact it is for a single edit - that record's line says so and the next one is planned.
+ *
+ * @param {string} text The file's contents.
+ * @returns {{item: string, set: object, addTags: string[], removeTags: string[]}[]} One patch per record.
+ * @throws {UsageError} For a plan that is not an array, an entry with an unknown key, a bad item key,
+ *   a refused or unknown field, a non-scalar value, a non-string tag, or an entry asking for nothing.
+ */
+export function parsePatchPlan(text) {
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    throw new UsageError(`--patch-file is not JSON: ${error.message}`)
+  }
+  if (!Array.isArray(parsed)) throw new UsageError('--patch-file holds an array of patches, one per record')
+  const tagsOf = (entry, name, where) => {
+    const value = entry[name] ?? []
+    if (!Array.isArray(value) || value.some((tag) => typeof tag !== 'string' || tag.trim() === '')) {
+      throw new UsageError(`${where}.${name} is a list of non-empty tag strings`)
+    }
+    return value
+  }
+  return parsed.map((entry, index) => {
+    const where = `--patch-file[${index}]`
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new UsageError(`${where} is not an object like {"item": "KEY", "set": {"field": "value"}}`)
+    }
+    const unknown = Object.keys(entry).filter((name) => !['item', 'set', 'addTags', 'removeTags'].includes(name))
+    if (unknown.length > 0) throw new UsageError(`${where} has unknown key(s): ${unknown.join(', ')}`)
+    const item = String(entry.item ?? '')
+    if (!KEY_SHAPE.test(item)) throw new UsageError(`${where}.item is not an item key: '${item}'`)
+    const raw = entry.set ?? {}
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new UsageError(`${where}.set is an object of field -> value`)
+    }
+    const set = {}
+    for (const [field, value] of Object.entries(raw)) {
+      assertEditableField(field, `${where}.set`)
+      if (value !== null && typeof value === 'object') {
+        throw new UsageError(`${where}.set.${field} must be a string or number`)
+      }
+      set[field] = value === null ? '' : String(value)
+    }
+    const addTags = tagsOf(entry, 'addTags', where)
+    const removeTags = tagsOf(entry, 'removeTags', where)
+    if (Object.keys(set).length === 0 && addTags.length === 0 && removeTags.length === 0) {
+      throw new UsageError(`${where} asks for no change`)
+    }
+    return { item, set, addTags, removeTags }
+  })
+}
+
+/**
+ * Plan and, with `write`, apply a plan of per-record patches.
+ *
+ * @param {object} options Parsed flags.
+ * @param {object} gate The opened write gate.
+ * @returns {Promise<void>} Sets `process.exitCode` to the worst outcome across the plan.
+ */
+async function runPatchFile(options, gate) {
+  const plan = parsePatchPlan(readFileSync(options.patchFile, 'utf8'))
+  if (plan.length === 0) throw new UsageError('--patch-file holds no patches')
+  const seen = new Set()
+  for (const patch of plan) {
+    if (seen.has(patch.item)) {
+      throw new UsageError(`--patch-file names ${patch.item} twice; one record's changes belong in one entry`)
+    }
+    seen.add(patch.item)
+  }
+  let code = 0
+  for (const patch of plan) {
+    code = worseExit(
+      code,
+      await editOne({
+        gate,
+        key: patch.item,
+        fields: patch.set,
+        creators: null,
+        add: patch.addTags,
+        remove: patch.removeTags,
+        write: options.write,
+        single: false,
+      }),
+    )
+  }
+  if (!options.write) console.log(`\nDRY RUN - ${plan.length} record(s) planned, nothing written.`)
+  process.exitCode = code
+}
+
 const USAGE =
   'usage: node tools/zotero-edit.mjs --item <key[,key...]> [--set field=value ...] [--add-tag T] [--remove-tag T] [--write]\n' +
   '       node tools/zotero-edit.mjs --item <itemKey> --set-creators "<type>: Last, First; ..." [--write]\n' +
@@ -365,12 +478,22 @@ const USAGE =
   '       node tools/zotero-edit.mjs --item <itemKey> --delete [--write]\n' +
   '       node tools/zotero-edit.mjs --note <key> --text <html> [--write]\n' +
   '       node tools/zotero-edit.mjs --purge-tag <tag> [--write]\n' +
+  '       node tools/zotero-edit.mjs --patch-file <plan.json> [--write]\n' +
+  '       node tools/zotero-edit.mjs --purge-trash <key[,key...]> [--write]\n' +
   `       editable fields: ${EDITABLE_FIELDS.join(', ')}\n` +
   '       --set-creators states the WHOLE creator list, in order: a comma ends the family name, a\n' +
   '       line with no comma is a single-field name, a leading type defaults to author, and "" clears\n' +
   '       the list. It applies to one record, because a list replaced per record is not one change.\n' +
-  '       --delete removes one record together with everything filed under it; the version is read\n' +
-  '       first, so a record that changed since this plan was printed is a conflict, not a delete.'
+  '       --delete removes one record together with everything filed under it. An ITEM goes to the\n' +
+  '       Trash; an ATTACHMENT is erased permanently, its stored file with it, with nothing to restore\n' +
+  '       from. What the delete erases is listed before the write. The version is read first, so a\n' +
+  '       record that changed since this plan was printed is a conflict, not a delete.\n' +
+  '       --patch-file changes many records in one run, each with its own values: an array of\n' +
+  '       {"item": "KEY", "set": {"field": "value"}, "addTags": ["t"], "removeTags": ["t"]}, any of\n' +
+  '       the three change keys omissible. The same rules as --set/--add-tag/--remove-tag apply, and\n' +
+  '       each record is planned, written, and read back on its own.\n' +
+  '       --purge-trash erases records that are ALREADY in the Trash, permanently and together with\n' +
+  '       their stored files. It refuses a live record: --delete is the action that moves one there.'
 
 function parseArgs(argv) {
   const options = {
@@ -385,6 +508,8 @@ function parseArgs(argv) {
     note: '',
     text: null,
     purgeTags: [],
+    patchFile: '',
+    purgeTrash: [],
   }
   const valued = [
     '--item',
@@ -396,6 +521,8 @@ function parseArgs(argv) {
     '--note',
     '--text',
     '--purge-tag',
+    '--patch-file',
+    '--purge-trash',
   ]
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index]
@@ -419,6 +546,11 @@ function parseArgs(argv) {
     if (flag === '--note') options.note = next
     if (flag === '--text') options.text = next
     if (flag === '--purge-tag') options.purgeTags.push(next)
+    if (flag === '--patch-file') {
+      if (options.patchFile !== '') throw new UsageError('pass --patch-file once')
+      options.patchFile = next
+    }
+    if (flag === '--purge-trash') options.purgeTrash.push(next)
     index += 1
   }
   if (options.creatorsRaw.length > 1) throw new UsageError('pass --set-creators once: it states one whole list')
@@ -427,6 +559,7 @@ function parseArgs(argv) {
     creators: options.creatorsRaw.length === 0 ? null : parseCreatorList(options.creatorsRaw[0]),
     items: parseItemKeys(options.items),
     restore: parseItemKeys(options.restore),
+    purgeTrash: parseItemKeys(options.purgeTrash),
   }
 }
 
@@ -535,7 +668,13 @@ async function editOne({ gate, key, fields, creators = null, add, remove, write,
     }
   }
   console.log(`body    : ${JSON.stringify(patch)}`)
-  console.log(`write   : PATCH /api/users/0/items/${key}  If-Unmodified-Since-Version: ${before.version}`)
+  const precondition =
+    before.version > 0 ? `If-Unmodified-Since-Version: ${before.version}` : 'no version precondition (version 0)'
+  console.log(`write   : PATCH /api/users/0/items/${key}  ${precondition}`)
+  if (!(before.version > 0)) {
+    console.log('note    : the library keeps this record at version 0, so the re-read just before the\n' +
+      '          write is the whole staleness check; the header would have guarded nothing.')
+  }
 
   // The re-read is compared in the same form the plan was printed in: a creator list is compared
   // line by line (the library returns objects), every other field as the string the record holds.
@@ -860,15 +999,30 @@ async function runDelete(options, gate) {
   }
   const children = await childrenOf(key).catch(() => [])
   console.log(`\nitem    : ${key}  [${record.itemType}]  "${record.title ?? ''}"`)
-  console.log(`version : ${record.version}`)
+  console.log(`version : ${record.version > 0 ? record.version : '0 (unversioned)'}`)
   if (children.length) {
     console.log(`children: ${children.length} node(s) go with it`)
     for (const child of children.slice(0, 10)) {
       console.log(`  ${child.key}  ${child.data?.itemType ?? ''}  ${child.data?.title ?? ''}`)
     }
   }
+  const { files, more } = await storedFilesUnder(key, record, children)
+  printStoredFiles(files, more)
+  // Measured on Zotero 10.0.8: deleting an ATTACHMENT erases it and its stored file at once - it does
+  // not appear in the Trash, and the storage directory is gone before the answer is read. Deleting an
+  // ITEM moves it to the Trash and leaves its files on disk. The help text used to promise a Trash move
+  // for both, which is wrong in the one case where the mistake cannot be undone.
+  console.log(
+    record.itemType === 'attachment'
+      ? 'effect  : PERMANENT - an attachment is erased, not moved to the Trash; the stored file above goes\n' +
+        '          with it and nothing in the library can bring it back.'
+      : 'effect  : TRASH - an item moves to the Trash; its stored files stay on disk (use --purge-trash\n' +
+        '          to erase a trashed record and its files for good).',
+  )
   const path = `/api/users/0/items/${key}`
-  console.log(`write   : DELETE ${path}  If-Unmodified-Since-Version: ${record.version}`)
+  const precondition =
+    record.version > 0 ? `  If-Unmodified-Since-Version: ${record.version}` : '  (no version precondition: version 0)'
+  console.log(`write   : DELETE ${path}${precondition}`)
   if (!options.write) {
     console.log('\nDRY RUN - nothing was written. Re-run with --write to delete this record.')
     return
@@ -878,9 +1032,8 @@ async function runDelete(options, gate) {
     return
   }
   writeAttempted = true
-  const res = await gate.write('DELETE', path, undefined, {
-    'If-Unmodified-Since-Version': String(record.version),
-  })
+  const headers = record.version > 0 ? { 'If-Unmodified-Since-Version': String(record.version) } : {}
+  const res = await gate.write('DELETE', path, undefined, headers)
   if (res.status === 412) {
     console.error(`\nCONFLICT: item ${key} changed since this plan was read. Nothing was deleted. Read it again.`)
     process.exitCode = 1
@@ -916,6 +1069,158 @@ async function runDelete(options, gate) {
   process.exitCode = 1
 }
 
+/**
+ * Plan and, with `write`, erase one record that is ALREADY in the Trash, stored files included.
+ *
+ * An item in the Trash keeps its files on disk, and this API has no other way to remove them: the
+ * library's own "empty trash" is a UI action, not an endpoint. Without this, deleting an item frees
+ * nothing, and the only way to release the space is to remove the storage directory by hand and leave
+ * a hollow record behind. A live record is refused here because `--delete` is the action that moves
+ * one to the Trash, and conflating the two is how "delete" came to mean three different things.
+ *
+ * @param {{gate: object, key: string, write: boolean}} options One record.
+ * @returns {Promise<number>} 0 planned, purged, or already gone; 1 refused; 3 unconfirmed.
+ */
+async function purgeOne({ gate, key, write }) {
+  let record
+  try {
+    record = await readItem(key)
+  } catch (error) {
+    if (error?.status === 404) {
+      console.log(`\nitem    : ${key}  already gone`)
+      return 0
+    }
+    console.error(`item ${key}: ${error.message}`)
+    return 1
+  }
+  console.log(`\nitem    : ${key}  [${record.itemType}]  "${record.title ?? ''}"`)
+  if (!isDeleted(record.deleted)) {
+    console.error('NOT IN THE TRASH: --purge-trash erases records already in the Trash. Use --delete to move this one there.')
+    return 1
+  }
+  console.log(`version : ${record.version > 0 ? record.version : '0 (unversioned)'}`)
+  const children = await childrenOf(key).catch(() => [])
+  if (children.length > 0) console.log(`children: ${children.length} node(s) are filed under it and go with it`)
+  const { files, more } = await storedFilesUnder(key, record, children)
+  printStoredFiles(files, more)
+  const path = `/api/users/0/items/${key}`
+  const precondition =
+    record.version > 0 ? `  If-Unmodified-Since-Version: ${record.version}` : '  (no version precondition: version 0)'
+  console.log(`write   : DELETE ${path}${precondition}`)
+  console.log('effect  : PERMANENT - the record and every stored file above are erased.')
+  if (!write) return 0
+  writeAttempted = true
+  const headers = record.version > 0 ? { 'If-Unmodified-Since-Version': String(record.version) } : {}
+  const res = await gate.write('DELETE', path, undefined, headers)
+  if (res.status === 412) {
+    console.error(`\nCONFLICT: item ${key} changed since this plan was read. Nothing was purged.`)
+    return 1
+  }
+  if (isWriteAccepted(res.status)) {
+    let after = null
+    try {
+      after = await readItem(key)
+    } catch (error) {
+      if (error?.status !== 404) throw error
+    }
+    if (after !== null) {
+      return reportUnconfirmed({
+        key,
+        what: `the purge answered HTTP ${res.status} but the record still reads back`,
+        found: 'Read the record before purging it again.',
+      })
+    }
+    const left = files.filter((file) => existsSync(file.path))
+    if (left.length > 0) {
+      return reportUnconfirmed({
+        key,
+        what: `the record is gone but ${left.length} stored file(s) are still on disk`,
+        found: `They were not erased by the delete: ${left.slice(0, 3).map((file) => file.path).join(', ')}`,
+      })
+    }
+    console.log(`\nOK - ${key} is purged (HTTP ${res.status}); ${files.length} stored file(s) erased.`)
+    return 0
+  }
+  if (mayHaveLanded(res.status)) {
+    return reportUnconfirmed({
+      key,
+      what: `the purge answered HTTP ${res.status}`,
+      found: 'The record may already be gone; read it before purging again.',
+    })
+  }
+  console.error(`\nThe library refused the purge (HTTP ${res.status}): ${res.text.slice(0, 300)}`)
+  return 1
+}
+
+/** Plan and, with `write`, purge each key; the exit code is the worst outcome of the run. */
+async function runPurgeTrash(options, gate) {
+  let code = 0
+  for (const key of options.purgeTrash) code = worseExit(code, await purgeOne({ gate, key, write: options.write }))
+  if (!options.write) console.log('\nDRY RUN - nothing was purged. Re-run with --write to erase these records.')
+  process.exitCode = code
+}
+
+/** `1023 B`, `3.3 MB`: a file size a plan can be judged by, not a byte count. */
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+}
+
+/**
+ * The stored file behind one attachment, or null when the attachment keeps no file on this machine.
+ *
+ * The path is asked of the library rather than guessed from the key: an imported attachment lives in
+ * `storage/<key>/`, a linked file lives wherever it was linked from, and a linked URL has no file at all.
+ */
+async function storedFileOf(key) {
+  let location = ''
+  try {
+    const res = await localRequest('GET', `/api/users/0/items/${key}/file`)
+    location = res.headers.location ?? ''
+  } catch {
+    return null
+  }
+  const path = filePathFrom(location)
+  if (path === '') return null
+  let bytes = 0
+  try {
+    bytes = statSync(path).size
+  } catch {
+    bytes = 0
+  }
+  return { key, path, bytes }
+}
+
+/** The stored files a delete of this record erases: its own when it is an attachment, plus its attachment children. */
+async function storedFilesUnder(key, record, children) {
+  const attachments = []
+  if (record.itemType === 'attachment') attachments.push(key)
+  for (const child of children) {
+    if (child.data?.itemType === 'attachment') attachments.push(child.key)
+  }
+  const files = []
+  for (const attachment of attachments.slice(0, 50)) {
+    const file = await storedFileOf(attachment)
+    if (file !== null) files.push(file)
+  }
+  return { files, more: attachments.length > 50 }
+}
+
+/** Print what the delete erases, so the write is judged by its files and not by its verb. */
+function printStoredFiles(files, more) {
+  if (files.length === 0) {
+    console.log('files   : none on this machine')
+    return
+  }
+  const bytes = files.reduce((total, file) => total + file.bytes, 0)
+  console.log(`files   : ${files.length} stored file(s), ${formatBytes(bytes)}${more ? ' (first 50 counted)' : ''}`)
+  for (const file of files.slice(0, 10)) {
+    console.log(`  ${file.key}  ${formatBytes(file.bytes).padStart(9)}  ${file.path}`)
+  }
+  if (files.length > 10) console.log(`  ... ${files.length - 10} more`)
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   const action = resolveAction(options)
@@ -926,6 +1231,8 @@ async function main() {
   if (action === 'restore') return runRestore(options, gate)
   if (action === 'delete') return runDelete(options, gate)
   if (action === 'note') return runNote(options, gate)
+  if (action === 'patch') return runPatchFile(options, gate)
+  if (action === 'purge-trash') return runPurgeTrash(options, gate)
   return runPurge(options, gate)
 }
 

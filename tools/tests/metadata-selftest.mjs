@@ -19,6 +19,7 @@ import {
   citeDoi,
   citeUrl,
   classifyResponse,
+  doiDiffers,
   errorMessage,
   formatOa,
   formatRefs,
@@ -230,6 +231,9 @@ check(mismatch.includes('DIFFERENT from the DOI asked for'), 'a substituted DOI 
 check(mismatch.includes('10.48550/arXiv.1706.03762') && mismatch.includes('10.65215/2q58a426'), 'and both DOIs are printed')
 check(mismatch.includes('do not write one from the title'), 'an absent abstract says so instead of inviting a summary')
 check(mismatch.includes('retrieved'), 'the count carries its source and retrieval date')
+check(!doiDiffers('10.1109/TSTE.2019.2932409', '10.1109/tste.2019.2932409'), 'a DOI differing only in case is the same work')
+check(doiDiffers('10.1109/TSTE.2019.2932409', '10.1109/TPWRD.2021.3114279'), 'a different DOI is a different work')
+check(!doiDiffers('10.1109/x', '') && !doiDiffers('', '10.1109/x'), 'an absent DOI on either side is not a substitution')
 
 console.log('\n[4] the Crossref record, whose title arrives as an array')
 
@@ -241,6 +245,8 @@ check(crossref.authors.join('; ') === 'John Jumper; Richard Evans', 'given and f
 const same = formatWork(crossref, { asked: '10.1038/s41586-021-03819-2', abstractChars: 600 })
 check(!same.includes('DIFFERENT'), 'a matching DOI raises no substitution flag')
 check(same.includes('is-referenced-by-count') && !same.includes('cited_by_count'), 'and the count is quoted under the field name its own source uses')
+const cased = formatWork(crossref, { asked: '10.1038/S41586-021-03819-2', abstractChars: 600 })
+check(!cased.includes('DIFFERENT'), 'a case-only difference raises no substitution flag', cased.split('\n')[2])
 
 console.log('\n[5] references, and the reference shapes the two sources send')
 

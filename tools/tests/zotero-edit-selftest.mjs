@@ -14,7 +14,7 @@
 // Section [3] spawns the command line against a STUB library, because the exit code is what a caller
 // acts on and the three answers (0 applied, 1 refused, 3 maybe-applied) are one wiring mistake apart.
 import { spawn } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -30,6 +30,7 @@ import {
   isDeleted,
   parseCreatorList,
   parseItemKeys,
+  parsePatchPlan,
   parseSetFlags,
   resolveAction,
 } from '../zotero-edit.mjs'
@@ -422,7 +423,19 @@ check(writes().length === 0, 'and nothing was written', `${writes().length} writ
 
 console.log('\n[5] keys, actions and the trash graph')
 const action = (overrides) =>
-  resolveAction({ items: [], sets: [], add: [], remove: [], restore: [], note: '', text: null, purgeTags: [], ...overrides })
+  resolveAction({
+    items: [],
+    sets: [],
+    add: [],
+    remove: [],
+    restore: [],
+    note: '',
+    text: null,
+    purgeTags: [],
+    patchFile: '',
+    purgeTrash: [],
+    ...overrides,
+  })
 
 check(parseItemKeys(['ABCD1234,EFGH5678']).length === 2, 'one comma-separated value names two records')
 check(parseItemKeys(['ABCD1234', 'ABCD1234']).join(',') === 'ABCD1234', 'a repeated key stays one record')
@@ -433,6 +446,10 @@ check(action({ items: ['ABCD1234'], sets: ['title=x'] }) === 'edit', 'a set is a
 check(action({ restore: ['ABCD1234'] }) === 'restore', '--restore is a restore')
 check(action({ note: 'ABCD1234', text: '<p>x</p>' }) === 'note', '--note with --text is a note update')
 check(action({ purgeTags: ['/stale'] }) === 'purge', '--purge-tag is a purge')
+check(action({ patchFile: 'plan.json' }) === 'patch', '--patch-file is a patch')
+check(action({ purgeTrash: ['ABCD1234'] }) === 'purge-trash', '--purge-trash is a purge')
+throws('a plan plus a --set is two actions', () => action({ patchFile: 'p.json', items: ['ABCD1234'], sets: ['title=x'] }), 'ONE action')
+throws('--item does not apply to a plan', () => action({ patchFile: 'p.json', items: ['ABCD1234'] }), 'does not apply')
 throws('two actions at once are refused', () => action({ items: ['ABCD1234'], sets: ['title=x'], purgeTags: ['/x'] }), 'ONE action')
 throws('--item without an edit flag is refused', () => action({ items: ['ABCD1234'] }), 'pass one action')
 throws('--note without --text is refused', () => action({ note: 'ABCD1234' }), 'pass --text')
@@ -469,6 +486,27 @@ check(invalidFields({ title: 'x', DOI: '10.1/x' }, journal).length === 0, 'valid
 check(invalidFields({ publicationTitle: 'x' }, new Set(['title'])).join(',') === 'publicationTitle', 'one invalid field is named')
 check(invalidFields({ publisher: 'x' }, null).length === 0, 'a build that cannot report its schema does not block the edit')
 
+console.log('\n[4b] a patch plan is validated before any record is read')
+
+const plan = parsePatchPlan(
+  JSON.stringify([
+    { item: 'ABCD1234', set: { url: 'https://doi.org/10.1/x', DOI: '10.1/x' }, addTags: ['/web-snapshot'] },
+    { item: 'EFGH5678', removeTags: ['/unread'] },
+  ]),
+)
+check(plan.length === 2 && plan[1].item === 'EFGH5678', 'each entry keeps its own record', JSON.stringify(plan.map((entry) => entry.item)))
+check(plan[0].set.DOI === '10.1/x' && plan[1].set.DOI === undefined, 'each entry keeps its own values, not one shared set')
+check(plan[0].addTags.length === 1 && plan[0].removeTags.length === 0, 'a change key left out is an empty list')
+check(plan[1].set.title === undefined, 'and an entry without --set has no fields')
+throws('a plan that is not an array is refused', () => parsePatchPlan('{}'), 'array of patches')
+throws('a plan entry with an unknown key is refused', () => parsePatchPlan(JSON.stringify([{ item: 'ABCD1234', fields: {} }])), 'unknown key')
+throws('a malformed item key is refused', () => parsePatchPlan(JSON.stringify([{ item: 'nope', set: { title: 'x' } }])), 'not an item key')
+throws('a refused field is refused exactly as --set refuses it', () => parsePatchPlan(JSON.stringify([{ item: 'ABCD1234', set: { creators: [] } }])), 'cannot change')
+throws('a field outside the whitelist is refused', () => parsePatchPlan(JSON.stringify([{ item: 'ABCD1234', set: { bogus: 'x' } }])), 'takes one of')
+throws('an object value is refused', () => parsePatchPlan(JSON.stringify([{ item: 'ABCD1234', set: { title: { a: 1 } } }])), 'string or number')
+throws('a non-string tag is refused', () => parsePatchPlan(JSON.stringify([{ item: 'ABCD1234', addTags: [1] }])), 'non-empty tag strings')
+throws('an entry asking for nothing is refused', () => parsePatchPlan(JSON.stringify([{ item: 'ABCD1234' }])), 'asks for no change')
+
 // --- restoring a trashed graph -------------------------------------------------------------------
 
 console.log('\n[5] a restore wakes children before their parent')
@@ -502,6 +540,16 @@ const trashServer = createServer((req, res) => {
   const itemPath = /^\/api\/users\/0\/items\/([A-Z0-9]+)$/.exec(path)
   if (itemPath && trashRows.has(itemPath[1])) {
     const row = trashRows.get(itemPath[1])
+    if (req.method === 'DELETE') {
+      if (!isDeleted(row.deleted)) {
+        send(409, { error: 'not in the trash' })
+        return
+      }
+      trashRows.delete(itemPath[1])
+      res.writeHead(204)
+      res.end()
+      return
+    }
     if (req.method === 'PATCH') {
       let raw = ''
       req.on('data', (chunk) => (raw += chunk))
@@ -550,7 +598,63 @@ check([...trashRows.values()].every((row) => !isDeleted(row.deleted)), 'every tr
 
 const restoreAgain = await runTrash(['--restore', 'PARENT01', '--write'])
 check(restoreAgain.status === 0 && restoreAgain.stdout.includes('Nothing to restore'), 'a live graph is already present, not rewritten')
+
+// --purge-trash erases what is already in the Trash - nothing else. A live record here would make the
+// two actions indistinguishable at the one moment it matters, which is the moment files are destroyed.
+trashRows.set('PURGE001', {
+  key: 'PURGE001',
+  version: 7,
+  itemType: 'attachment',
+  title: 'IEEE Xplore Abstract Record',
+  deleted: 1,
+  parentItem: '',
+  linkMode: 'imported_url',
+  contentType: 'text/html',
+})
+const purgeLive = await runTrash(['--purge-trash', 'PARENT01'])
+check(purgeLive.status === 1, 'a live record is refused by --purge-trash', `status ${purgeLive.status}`)
+check(purgeLive.stderr.includes('NOT IN THE TRASH'), 'and the refusal names --delete as the action', first(purgeLive.stderr))
+check(trashRows.has('PARENT01'), 'and nothing was erased')
+
+const purgePlan = await runTrash(['--purge-trash', 'PURGE001'])
+check(purgePlan.status === 0, 'a trashed record is planned as a permanent erase', `status ${purgePlan.status}`)
+check(purgePlan.stdout.includes('PERMANENT'), 'and the plan says the erase cannot be undone', first(purgePlan.stdout))
+check(trashRows.has('PURGE001'), 'and the dry run erases nothing')
+
+const purgeRun = await runTrash(['--purge-trash', 'PURGE001', '--write'])
+check(purgeRun.status === 0, 'a purge the library accepts exits 0', `status ${purgeRun.status}`)
+check(!trashRows.has('PURGE001'), 'and the record is gone')
+check(purgeRun.stdout.includes('is purged'), 'and the tool says so', first(purgeRun.stdout))
 trashServer.close()
+
+// A plan is per-record values in one process: the reason it exists is that one --set cannot carry a
+// different value to each record, and a half-applied batch is then a per-record fact, not a mystery.
+resetLibrary()
+const planFile = join(scratch, 'plan.json')
+writeFileSync(
+  planFile,
+  JSON.stringify([{ item: 'EDIT0001', set: { title: 'A planned title' }, addTags: ['/batched'] }]),
+)
+
+const planDry = await runAsync(['--patch-file', planFile])
+check(planDry.status === 0, 'a plan dry run exits 0', `status ${planDry.status}`)
+check(planDry.stdout.includes('DRY RUN') && planDry.stdout.includes('1 record(s) planned'), 'and says how many records it would change')
+check(planDry.stdout.includes('A planned title'), 'and prints each record\'s own values')
+check(writes().length === 0, 'and writes nothing', `${writes().length} write(s)`)
+
+const planRun = await runAsync(['--patch-file', planFile, '--write'])
+check(planRun.status === 0, 'a plan the library accepts exits 0', `status ${planRun.status}`)
+check(stub.record.title === 'A planned title', 'and the value comes from the file, not the command line', String(stub.record.title))
+check((stub.record.tags ?? []).some((entry) => entry.tag === '/batched'), 'tags from the plan are applied too')
+check(planRun.stdout.includes('now reads back with every requested value'), 'and the tool reads the record back')
+
+const duplicatePlan = join(scratch, 'duplicate.json')
+writeFileSync(duplicatePlan, JSON.stringify([{ item: 'EDIT0001', set: { title: 'a' } }, { item: 'EDIT0001', set: { title: 'b' } }]))
+resetLibrary()
+const planTwice = await runAsync(['--patch-file', duplicatePlan, '--write'])
+check(planTwice.status === 2, 'one record twice in a plan is a usage error', `status ${planTwice.status}`)
+check(planTwice.stderr.includes('names EDIT0001 twice'), 'and says the changes belong in one entry', first(planTwice.stderr))
+check(stub.record.title === 'A paper', 'and nothing was written')
 
 // --delete reads the version before it offers to remove anything: that version is what makes the
 // delete safe against a record that changed while the plan was on screen.
