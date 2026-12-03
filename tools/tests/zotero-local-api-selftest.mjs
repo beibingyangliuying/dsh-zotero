@@ -284,7 +284,7 @@ for (const file of [
   'zotero-write.mjs',
   'zotero-edit.mjs',
   'zotero-collection.mjs',
-  'zotero-link-attachments.mjs',
+  'zotero-attachments.mjs',
 ]) {
   const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
   check(source.includes('appName: APP_NAME'), `${file} uses the shared name`)

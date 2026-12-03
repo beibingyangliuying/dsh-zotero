@@ -1,20 +1,20 @@
 # dsh-zotero
 
-本地 Zotero、arXiv、书目 REST、索引发现与期刊分区五条通道，形态是**十五个命令行程序**，外面包一层
+本地 Zotero、arXiv、书目 REST、索引发现与期刊分区五条通道，形态是**十六个命令行程序**，外面包一层
 **一个** DSH 工具。
 
-## 一个工具，十五个程序
+## 一个工具，十六个程序
 
 安装后它挂一行（`zotero-channel`），注册**一个**工具 `zotero`：
 
-- 不带参数 → 返回十五个程序各自的用途与一条可照抄的示例；
+- 不带参数 → 返回十六个程序各自的用途与一条可照抄的示例；
 - 带 `program` + `args` → 用 `execFile` 直接跑那个程序（**不经过 shell**：无需引号、无通配、无管道），
   返回 `exit <code>` 加程序自己的输出。
 
-常驻成本是一个工具 schema（约 150 token/请求），不是十五个。程序本身的参数、拒绝语义与退出码都没有
+常驻成本是一个工具 schema（约 150 token/请求），不是十六个。程序本身的参数、拒绝语义与退出码都没有
 搬进工具——它们仍属于程序自己。
 
-模型怎么知道它存在：一行 `description` 常驻在工具表里。不调用它的请求不为那十五个程序付费。
+模型怎么知道它存在：一行 `description` 常驻在工具表里。不调用它的请求不为那十六个程序付费。
 
 > 与 npm 上的 `dsh-zotero` 无关：那个是另一套实现（30 个常驻工具 + Sources 面板），本包是
 > `@beibingyangliuying/dsh-zotero`，两者可以并存。
@@ -51,6 +51,7 @@ dsh plugin --profile web add github:beibingyangliuying/dsh-zotero#v0.5.0
 | `zotero-export.mjs` | 引用格式化与导出（含 CSV、`--output` 落盘） |
 | `zotero-pdf.mjs` | PDF 大纲、抽取与渲染（无书签时按正文标题行给候选） |
 | `zotero-link-attachments.mjs` | 存储附件转链接附件 |
+| `zotero-attach.mjs` | 把一个文件挂到一条条目上：默认只链接原地文件，`--into-base` 先复制进 base 附件目录 |
 | `zotero-ensure.mjs` | 启动 / 探测本地 Zotero |
 | `arxiv.mjs` | arXiv 检索（自己的查询语法） |
 | `metadata.mjs` | 书目 REST：标识符、venue、计数、核验（连摘要一起给） |
@@ -58,8 +59,8 @@ dsh plugin --profile web add github:beibingyangliuying/dsh-zotero#v0.5.0
 | `scholarly-read.mjs` | 开放获取全文读取 |
 | `journal-rank.mjs` | 期刊分区 |
 
-三个不对外暴露为程序的模块：`zotero-local-api.mjs`（本地 API 共享层）、`scholarly-sources.mjs`
-（来源形状）、`refusal.mjs`（共享失败输出）。`tools/owner/zotero-link-snippet.js` 是给 Zotero 端用的
+四个不对外暴露为程序的模块：`zotero-local-api.mjs`（本地 API 共享层）、`zotero-attachments.mjs`
+（附件写入共享层）、`scholarly-sources.mjs`（来源形状）、`refusal.mjs`（共享失败输出）。`tools/owner/zotero-link-snippet.js` 是给 Zotero 端用的
 脚本片段，不在这里执行。
 
 ## 开发

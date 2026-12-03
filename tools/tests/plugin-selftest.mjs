@@ -41,11 +41,11 @@ check(tool.output?.schema?.required?.includes('text'), 'the output schema requir
 // --- the catalog against the programs on disk ------------------------------------------------------
 
 const names = programNames()
-check(names.length === 15, 'fifteen entry programs are callable', `${names.length}: ${names.join(', ')}`)
-for (const expected of ['zotero-read', 'zotero-write', 'zotero-edit', 'zotero-remark', 'zotero-collection', 'zotero-export', 'zotero-pdf', 'zotero-ensure', 'zotero-link-attachments', 'zotero-section-note', 'arxiv', 'metadata', 'scholarly', 'scholarly-read', 'journal-rank']) {
+check(names.length === 16, 'sixteen entry programs are callable', `${names.length}: ${names.join(', ')}`)
+for (const expected of ['zotero-read', 'zotero-write', 'zotero-edit', 'zotero-remark', 'zotero-collection', 'zotero-export', 'zotero-pdf', 'zotero-ensure', 'zotero-link-attachments', 'zotero-attach', 'zotero-section-note', 'arxiv', 'metadata', 'scholarly', 'scholarly-read', 'journal-rank']) {
   check(names.includes(expected), `callable: ${expected}`)
 }
-for (const library of ['zotero-local-api', 'scholarly-sources', 'refusal']) {
+for (const library of ['zotero-local-api', 'zotero-attachments', 'scholarly-sources', 'refusal']) {
   check(!names.includes(library), `a library is not callable: ${library}`)
 }
 

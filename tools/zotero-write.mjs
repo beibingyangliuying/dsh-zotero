@@ -114,6 +114,9 @@ const COLLECTION_TOOL = fileURLToPath(new URL('./zotero-collection.mjs', import.
 /** The metadata program, as an absolute path, named the same way in every command this file prints. */
 const METADATA_TOOL = fileURLToPath(new URL('./metadata.mjs', import.meta.url))
 
+/** The attachment program, as an absolute path, named the same way in every command this file prints. */
+const ATTACH_TOOL = fileURLToPath(new URL('./zotero-attach.mjs', import.meta.url))
+
 /**
  * Collections named with `--collection`, uppercased, deduplicated, in first-seen order.
  *
@@ -162,6 +165,14 @@ export const REFUSED_MANUAL_FIELDS = {
   key: 'the library assigns the key',
   version: 'the library assigns the version',
 }
+
+/**
+ * Fields that describe an attachment, not a bibliographic item.
+ *
+ * They are not refused outright above because the schema, not this list, decides what a type has; when
+ * the type drops one of them the error names the program that really writes an attachment.
+ */
+export const ATTACHMENT_ONLY_FIELDS = new Set(['linkMode', 'contentType', 'path', 'parentItem'])
 
 /**
  * Read `--field field=value` arguments for a manual create.
@@ -662,6 +673,16 @@ async function buildPayload(meta) {
 }
 
 async function run() {
+  // An attachment is built from a file and a parent item, not from a field list, so the request is
+  // pointed at the program that does that instead of failing later at the schema table (exit 2, no request).
+  if (value('item-type') === 'attachment') {
+    throw new UsageError(
+      'an attachment is not created with --item-type: run node "' +
+        ATTACH_TOOL +
+        '" --item <parentKey> --file <path> ' +
+        '(--into-base copies the file into the base attachment directory first)',
+    )
+  }
   // Refused before the first request, so a bad argument costs no authorization dialog and no network.
   const wanted = parseCollectionKeys(argv)
   const keyProblems = collectionKeyProblems(wanted)
@@ -721,7 +742,14 @@ async function run() {
   }
   log(`[3] item type ${item.itemType}: filled ${used.length} field(s)${used.length ? `: ${used.join(', ')}` : ''}`)
   if (dropped.length) {
-    if (meta.manual) throw new UsageError(`--field names fields this type does not have: ${dropped.join(', ')}`)
+    if (meta.manual) {
+      // A dropped attachment field is not a spelling mistake: name the program that writes attachments.
+      const attachmentOnly = dropped.filter((field) => ATTACHMENT_ONLY_FIELDS.has(field))
+      const hint = attachmentOnly.length
+        ? ` — ${attachmentOnly.join(', ')} ${attachmentOnly.length === 1 ? 'belongs' : 'belong'} to an attachment, which node "${ATTACH_TOOL}" --item <parentKey> --file <path> links (--into-base copies the file in first)`
+        : ''
+      throw new UsageError(`--field names fields this type does not have: ${dropped.join(', ')}${hint}`)
+    }
     log(`    dropped (not valid for this type): ${dropped.join(', ')}`)
   }
   for (const warning of meta.warnings ?? []) log(`    ${warning}`)

@@ -32,12 +32,30 @@
 //   node tools/zotero-link-attachments.mjs --target D:\Store --write
 //   node tools/zotero-link-attachments.mjs --target D:\Store --write --limit 5
 //   node tools/zotero-link-attachments.mjs --target D:\Store --no-wake --write
-import { createReadStream, existsSync, readFileSync, readdirSync, statSync, copyFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { copyFileSync, existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { APP_NAME, createdItemKey, createWriteGate, getJson, isWriteAccepted, localRequest, mayHaveLanded, reportUnconfirmed } from './zotero-local-api.mjs'
+import { getJson, localRequest, reportUnconfirmed } from './zotero-local-api.mjs'
+import {
+  WAKE_NOTE_MARKER,
+  baseAttachmentPath,
+  createLinked,
+  destinationFor,
+  filesEqual,
+  findLink,
+  gate,
+  hasSentWrite,
+  isUnderDirectory,
+  sanitizeFilename,
+  verifyLink,
+  wakeIndexDrain,
+} from './zotero-attachments.mjs'
 import { reportFailure, reportHelp, wantsHelp } from './refusal.mjs'
+
+// The record and path helpers above live in ./zotero-attachments.mjs, shared with zotero-attach.mjs.
+// They are re-exported here because this command's own self-test imports them from this file.
+export { WAKE_NOTE_MARKER, baseAttachmentPath, destinationFor, isUnderDirectory, sanitizeFilename }
 
 const USAGE =
   'usage: node tools/zotero-link-attachments.mjs --target <directory> [--limit N] [--no-wake] [--write]\n' +
@@ -47,27 +65,6 @@ const USAGE =
   '       attachment base directory is reported, because Zotero stores that link as an absolute path\n' +
   '       that stops resolving on another machine.'
 
-/** Set immediately before a write is sent, so a failure after that point is never called a refusal. */
-let writeAttempted = false
-
-/** The marker that identifies the note this tool touches to wake the index drain. */
-export const WAKE_NOTE_MARKER = 'Autoresearch index refresh'
-
-/** Strip what a filesystem rejects, and the trailing dots and spaces Windows drops anyway. */
-export function sanitizeFilename(title, fallback = 'untitled') {
-  const cleaned = String(title ?? '')
-    .replace(/[\\/:*?"<>|]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[. ]+$/, '')
-  return cleaned === '' ? fallback : cleaned
-}
-
-/** The destination path for one converted attachment. */
-export function destinationFor({ targetDir, parentTitle, fallbackKey, extension = 'pdf' }) {
-  const dir = String(targetDir ?? '').replace(/[\\/]+$/, '')
-  return join(dir, `${sanitizeFilename(parentTitle, fallbackKey)}.${extension}`)
-}
 
 /**
  * The attachments this tool may convert: a PDF the library stores, on a regular item, in the
@@ -133,19 +130,6 @@ export function summarize(results) {
   return counts
 }
 
-/**
- * The write gate for this tool. One conversion writes twice - it creates the link, then deletes the
- * stored copy - and a run over many candidates would otherwise ask the owner once per write. "Always
- * Allow" ends that for good: the grant is kept for this library, so the asking follows the library
- * rather than the run.
- */
-const gate = createWriteGate({
-  appName: APP_NAME,
-  onAuthorized: ({ remember }) => {
-    if (remember) console.log('    (the owner chose Always Allow: the grant is kept for this library)')
-  },
-  onGrantDropped: () => console.log('    (the kept authorization was refused — asking again)'),
-})
 
 /** The absolute path of an attachment's file, or undefined when the library cannot resolve it. */
 async function resolveSourcePath(key) {
@@ -171,69 +155,6 @@ async function parentLinksFile(parentKey, destination) {
   return false
 }
 
-/** Whether two local files are byte-identical. Compares size first, then in 1 MiB chunks. */
-async function filesEqual(pathA, pathB) {
-  const [a, b] = [statSync(pathA), statSync(pathB)]
-  if (a.size !== b.size) return false
-  if (a.size === 0) return true
-  const chunkSize = 1024 * 1024
-  for (let offset = 0; offset < a.size; offset += chunkSize) {
-    const length = Math.min(chunkSize, a.size - offset)
-    const [left, right] = await Promise.all([readChunk(pathA, offset, length), readChunk(pathB, offset, length)])
-    if (!left.equals(right)) return false
-  }
-  return true
-}
-
-function readChunk(path, offset, length) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    const stream = createReadStream(path, { start: offset, end: offset + length - 1 })
-    stream.on('data', (chunk) => chunks.push(chunk))
-    stream.on('error', reject)
-    stream.on('end', () => resolve(Buffer.concat(chunks)))
-  })
-}
-
-async function createLinked(parentKey, absolutePath, contentType, title) {
-  writeAttempted = true
-  const res = await gate.write('POST', '/api/users/0/items', [
-    { itemType: 'attachment', parentItem: parentKey, linkMode: 'linked_file', contentType, path: absolutePath, title },
-  ])
-  const body = res.status === 200 ? JSON.parse(res.text) : null
-  const key = createdItemKey(body)
-  if (key) return key
-  // No key: an answer that might have carried the request leaves the link possibly created, so the
-  // caller looks for it rather than reporting a failure the next run would answer with a second link.
-  // A 4xx is the library refusing, which is a different answer: nothing exists to look for.
-  const error = new Error(
-    res.status === 200 ? 'create reported no success' : `create answered ${res.status}: ${res.text.slice(0, 300)}`,
-  )
-  if (isWriteAccepted(res.status) || mayHaveLanded(res.status)) error.sent = true
-  error.status = res.status
-  throw error
-}
-
-/** The linked attachment a parent record now carries for one path, if any. */
-async function findLink(parentKey, absolutePath) {
-  const children = await getJson(`/api/users/0/items/${parentKey}/children?format=json`).catch(() => null)
-  if (!Array.isArray(children)) return null
-  const hit = children.find(
-    (child) =>
-      child.data?.linkMode === 'linked_file' &&
-      String(child.data?.path ?? '').toLowerCase() === absolutePath.toLowerCase(),
-  )
-  return hit ? hit.key : null
-}
-
-/** Read the new attachment back and check it says what was sent. Returns the item or undefined. */
-async function verifyLink(key, { parentKey, contentType }) {
-  const item = await getJson(`/api/users/0/items/${key}`)
-  const data = item?.data ?? {}
-  return data.linkMode === 'linked_file' && data.parentItem === parentKey && data.contentType === contentType
-    ? data
-    : undefined
-}
 
 async function deleteItem(key) {
   const item = await getJson(`/api/users/0/items/${key}`)
@@ -242,102 +163,11 @@ async function deleteItem(key) {
   })
 }
 
-/**
- * Wake the library's full-text index drain by saving one note.
- *
- * A note save flags the note stale, and the app registers its background index drain when that
- * happens. Without this, an attachment created through the API is never indexed until the app is
- * restarted, because the drain is otherwise only registered when a startup pass finds work.
- *
- * The note is kept and reused: the next run updates it instead of creating another.
- */
-async function wakeIndexDrain() {
-  const notes = await getJson('/api/users/0/items?itemType=note&limit=500&format=json')
-  const existing = notes.find((note) => String(note.data?.note ?? '').includes(WAKE_NOTE_MARKER))
-  const body = `<p>${WAKE_NOTE_MARKER} - safe to delete; one save of a note is what makes the library index attachments it did not create itself. Updated ${new Date().toISOString()}.</p>`
-  if (existing) {
-    const res = await gate.write('PATCH', `/api/users/0/items/${existing.key}`, { note: body }, {
-      'If-Unmodified-Since-Version': String(existing.version),
-    })
-    return { key: existing.key, created: false, status: res.status }
-  }
-  const res = await gate.write('POST', '/api/users/0/items', [{ itemType: 'note', note: body }])
-  if (res.status !== 200) return { key: null, created: false, status: res.status }
-  const parsed = JSON.parse(res.text)
-  return { key: createdItemKey(parsed), created: true, status: res.status }
-}
-
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(`--${name}`)
 const value = (name) => {
   const index = argv.indexOf(`--${name}`)
   return index === -1 ? null : (argv[index + 1] ?? null)
-}
-
-/** Where Zotero keeps its profiles on this platform, as far as it can be guessed without the app. */
-function defaultProfileRoot() {
-  if (process.env.ZOTERO_PROFILE_DIR) return process.env.ZOTERO_PROFILE_DIR
-  if (process.env.APPDATA) return join(process.env.APPDATA, 'Zotero', 'Zotero')
-  if (process.env.HOME) return join(process.env.HOME, 'Library', 'Application Support', 'Zotero')
-  return ''
-}
-
-/**
- * Zotero's linked-attachment base directory, when a profile records one.
- *
- * A linked file stored as an absolute path resolves only on this machine, so a link outside the base
- * directory is the one that breaks when the library is copied elsewhere. The local API exposes no
- * preference endpoint (`/api/users/0/settings` answers `{}`), so this reads the profile's `prefs.js`
- * when it is there and says nothing when it is not: an unknown base is not a finding.
- *
- * @param {string} [profileRoot] The directory holding `Profiles/<name>/prefs.js`; defaults to this platform's.
- * @returns {string} The configured directory, or '' when none could be read.
- */
-export function baseAttachmentPath(profileRoot = defaultProfileRoot()) {
-  if (!profileRoot || !existsSync(profileRoot)) return ''
-  let names
-  try {
-    names = readdirSync(profileRoot)
-  } catch {
-    return ''
-  }
-  for (const name of names) {
-    const file = join(profileRoot, name, 'prefs.js')
-    if (!existsSync(file)) continue
-    let text
-    try {
-      text = readFileSync(file, 'utf8')
-    } catch {
-      continue
-    }
-    const found = /user_pref\("extensions\.zotero\.baseAttachmentPath"\s*,\s*("(?:[^"\\]|\\.)*")\s*\)/.exec(text)
-    if (!found) continue
-    try {
-      const value = JSON.parse(found[1])
-      if (value) return value
-    } catch {
-      // A prefs line that is not a JSON string is not a base path; keep looking.
-    }
-  }
-  return ''
-}
-
-/**
- * Whether a path sits inside a directory, compared the way this platform's filesystem compares.
- *
- * @param {string} file An absolute path.
- * @param {string} directory An absolute directory, or '' for "unknown", which answers true.
- * @returns {boolean} True when `file` is inside `directory`.
- */
-export function isUnderDirectory(file, directory) {
-  if (!directory) return true
-  const clean = (text) => resolve(text).replace(/\\/g, '/').replace(/\/+$/, '')
-  const inside = clean(directory)
-  const target = clean(file)
-  if (process.platform === 'win32') {
-    return target.toLowerCase() === inside.toLowerCase() || target.toLowerCase().startsWith(`${inside.toLowerCase()}/`)
-  }
-  return target === inside || target.startsWith(`${inside}/`)
 }
 
 async function planCandidates(targetDir) {
@@ -587,7 +417,7 @@ if (isEntryPoint && wantsHelp(process.argv.slice(2))) {
     } catch (error) {
       const code = reportFailure(error)
       process.exitCode =
-        code === 1 && writeAttempted && !error.refused
+        code === 1 && hasSentWrite() && !error.refused
           ? reportUnconfirmed({
               what: 'a write was sent and then the connection failed: OUTCOME UNKNOWN',
               found: 'A link may exist. Read the record before running the conversion again.',

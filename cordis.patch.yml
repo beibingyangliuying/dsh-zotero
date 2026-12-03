@@ -1,4 +1,4 @@
-# The row this package mounts in a profile. One row, one tool: the fifteen programs stay programs.
+# The row this package mounts in a profile. One row, one tool: the sixteen programs stay programs.
 #
 # `name` is the package name, so Node module resolution finds the entry through `exports["."]`.
 - insert:

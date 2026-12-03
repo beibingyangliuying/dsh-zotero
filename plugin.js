@@ -1,4 +1,4 @@
-// The one tool this package publishes: a door to the fifteen channel programs it ships.
+// The one tool this package publishes: a door to the sixteen channel programs it ships.
 //
 // WHY A TOOL AND NOT A SKILL
 //
@@ -79,6 +79,11 @@ const CATALOG = [
     program: 'zotero-link-attachments',
     purpose: 'convert stored PDFs into linked files under a target directory; reports a destination outside the base attachment directory; a dry run unless --write is given',
     example: ['--target', 'D:\\Store'],
+  },
+  {
+    program: 'zotero-attach',
+    purpose: 'link one file to one item as a linked attachment without copying it, or copy it into the base attachment directory first with --into-base; a dry run unless --write is given',
+    example: ['--item', 'ABCD1234', '--file', 'D:\\Store\\paper.pdf', '--write'],
   },
   {
     program: 'zotero-section-note',
