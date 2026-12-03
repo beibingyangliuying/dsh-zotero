@@ -518,6 +518,8 @@ const USAGE =
   '                                  # library leaves trashed records out of its type index, so the\n' +
   '                                  # listing is live records only.\n' +
   '       node tools/zotero-read.mjs --item <key> [--offset N] [--limit N] [--grep TERM | --headings]\n' +
+'                                  [--paths]   # each attachment\'s resolved location, and whether its link is\n' +
+'                                  # portable (inside Zotero\'s base attachment directory) or absolute\n' +
   '                                  # a note prints its body; --grep reads the paragraphs that mention a\n' +
   '                                  # term, --headings lists the note\'s own headings with their offsets\n' +
   '       node tools/zotero-read.mjs --fulltext <key> [--attachment <key>] [--offset N] [--limit N] [--grep TERM]\n' +
@@ -572,6 +574,7 @@ export function parseArgs(argv) {
     attachment: '',
     grep: '',
     headings: false,
+    paths: false,
     allRows: false,
     screen: false,
     screenLimit: DEFAULT_SCREEN_LIMIT,
@@ -713,6 +716,9 @@ export function parseArgs(argv) {
         options.screenLimit = integer('screen-limit', next, { min: 60, max: 2_000 })
         index += 1
         break
+      case '--paths':
+        options.paths = true
+        break
       case '--json':
         options.json = true
         break
@@ -766,6 +772,11 @@ export function parseArgs(argv) {
   }
   if (options.screen && options.mode !== 'collection') {
     throw new UsageError('--screen applies to --collection <key> only')
+  }
+  if (options.paths && options.mode !== 'item') {
+    // Narrow on purpose: --locate already answers for one record, and any listing would ask the
+    // library once per attachment row - a cost the reader has not agreed to by asking for a list.
+    throw new UsageError('--paths applies to --item only: --locate answers one record, and a listing would ask the library once per attachment row')
   }
   // A screening pass pages the collection itself, so a row limit on top of it would be a second,
   // conflicting notion of "how much of the collection". The character budget is `--screen-limit`.
@@ -1064,6 +1075,66 @@ async function attachmentLocation(key, library) {
   return location
 }
 
+/**
+ * Where every attachment on one record actually is.
+ *
+ * One request per attachment, because the record's own `path` field is the link Zotero stored - a
+ * base-directory-relative `attachments:<name>` or an absolute path - and only the file endpoint knows
+ * what it resolves to on this machine. The transport serializes requests itself, so asking together
+ * costs the same as asking in a row. An attachment that cannot answer keeps its own error: one broken
+ * link must not cost the reader the whole record.
+ *
+ * @param {object[]} children The record's child items.
+ * @param {{type: string, id: number}} library The library.
+ * @returns {Promise<Map<string, object>>} One location per attachment key.
+ */
+async function attachmentLocations(children, library) {
+  const found = new Map()
+  const attachments = children.filter((child) => child?.data?.itemType === 'attachment')
+  await Promise.all(
+    attachments.map(async (child) => {
+      try {
+        const location = await attachmentLocation(child.key, library)
+        if (locationKind(location) === 'url') {
+          found.set(child.key, { kind: 'url', url: location })
+          return
+        }
+        const path = filePathFrom(location)
+        found.set(child.key, { kind: 'file', path, exists: path !== '' && existsSync(path) })
+      } catch (error) {
+        found.set(child.key, { kind: 'error', error: error.message })
+      }
+    }),
+  )
+  return found
+}
+
+/**
+ * The line under a child row that says where its file is.
+ *
+ * Two facts belong together and are stored apart: the resolved path, which only the file endpoint
+ * knows, and whether the link is portable (`attachments:<name>`, resolved against the base attachment
+ * directory) or absolute (this machine only). Printed as one line so a reader cannot take the path
+ * without also seeing which kind of link it came from - a path that only works here is worth knowing
+ * before it is trusted.
+ *
+ * @param {object} childData The attachment's `data`.
+ * @param {{kind: string, path?: string, url?: string, exists?: boolean, error?: string}} location
+ *   What the library answered for that attachment's file.
+ * @returns {string} An indented detail line, aligned under the child row it belongs to.
+ */
+export function attachmentPathLine(childData, location) {
+  const indent = ' '.repeat(14)
+  if (location.kind === 'error') return `${indent}file  : no location from the library (${location.error})`
+  if (location.kind === 'url') return `${indent}url   : ${location.url}`
+  if (!location.path) return `${indent}file  : the library answered a location that is not a file`
+  const link = String(childData?.path ?? '').startsWith('attachments:')
+    ? 'portable link'
+    : 'absolute link, this machine only'
+  const missing = location.exists ? '' : '   MISSING - the library points at a file that is not there'
+  return `${indent}path  : ${location.path}   (${link})${missing}`
+}
+
 async function runSearch(options) {
   const params = new URLSearchParams({ q: options.value, limit: String(options.limit), format: 'json' })
   params.set('qmode', options.qmode)
@@ -1228,6 +1299,9 @@ async function runItem(options) {
   ])
   const collections = normalizeCollections(data.collections)
   const picked = pickAttachment(children)
+  // Asked for, not assumed: the answer costs one request per attachment, and every other mode that
+  // starts from a record read would pay it without having asked.
+  const locations = options.paths ? await attachmentLocations(children, options.library) : new Map()
   // A record has no body of its own, so a flag that reads text has nothing to read here. Said as a
   // usage error rather than ignored: the ignored version printed the whole record and looked like an
   // answer, which is how a read that costs 14k characters came to be the one people reached for.
@@ -1250,7 +1324,10 @@ async function runItem(options) {
           library: options.library,
           citation: citationFields(data),
           data,
-          children: children.map((child) => itemForJson(child.data)),
+          children: children.map((child) => {
+            const location = locations.get(child.key)
+            return location ? { ...itemForJson(child.data), location } : itemForJson(child.data)
+          }),
           fulltextSource: picked,
         },
         null,
@@ -1278,6 +1355,8 @@ async function runItem(options) {
     console.log(
       `  ${(childData.itemType ?? '?').padEnd(11)} ${child.key}  ${(childData.contentType ?? '-').padEnd(16)} ${childData.linkMode ?? ''}${marker}`,
     )
+    const location = locations.get(child.key)
+    if (location) console.log(attachmentPathLine(childData, location))
   }
   if (!picked && children.length > 0) console.log('  (no PDF, EPUB or HTML attachment: nothing here can be read as text)')
   // A note IS its body. Printing only its metadata made an existing note unreadable, which left the

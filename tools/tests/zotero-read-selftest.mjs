@@ -15,6 +15,7 @@
 //   * `date` is free text ("09/2019"), so a year is found in it, never sliced out of it.
 import {
   annotationPage,
+  attachmentPathLine,
   attachmentUri,
   buildCollectionTree,
   chunkText,
@@ -305,6 +306,19 @@ throws('--headings with --grep is refused, because the two answer different ques
   parseArgs(['--item', 'k', '--headings', '--grep', 'x']),
 )
 throws('--headings outside --item is refused', () => parseArgs(['--fulltext', 'k', '--headings']))
+check(parseArgs(['--item', 'k', '--paths']).paths === true, 'a record read can ask where its attachments are')
+check(parseArgs(['--item', 'k']).paths === false, 'and a plain record read does not ask: it costs one request per attachment')
+throws('--paths outside --item is refused', () => parseArgs(['--search', 'x', '--paths']))
+{
+  const portable = attachmentPathLine({ path: 'attachments:a.pdf' }, { kind: 'file', path: 'D:\\lib\\a.pdf', exists: true })
+  check(portable.includes('D:\\lib\\a.pdf') && portable.includes('portable link'), 'a base-directory link is named portable')
+  const absolute = attachmentPathLine({ path: 'D:\\elsewhere\\a.pdf' }, { kind: 'file', path: 'D:\\elsewhere\\a.pdf', exists: true })
+  check(absolute.includes('this machine only'), 'a link outside the base directory is named as local to this machine')
+  const gone = attachmentPathLine({ path: 'attachments:a.pdf' }, { kind: 'file', path: 'D:\\lib\\gone.pdf', exists: false })
+  check(gone.includes('MISSING'), 'a path the library cannot reach a file at is reported, not printed as fine')
+  check(attachmentPathLine({}, { kind: 'url', url: 'https://example.org/a' }).includes('https://example.org/a'), 'a linked URL is printed as a URL')
+  check(attachmentPathLine({}, { kind: 'error', error: 'HTTP 404' }).includes('HTTP 404'), 'an attachment that cannot answer keeps its own error')
+}
 check(parseArgs(['--collections']).mode === 'collections' && parseArgs(['--tags']).mode === 'tags', 'the argument-less modes parse')
 
 // --- screening a whole collection ----------------------------------------------------------------
