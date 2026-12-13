@@ -69,7 +69,14 @@ dsh plugin --profile web add github:beibingyangliuying/dsh-zotero#v0.5.1
 npm install
 npm test          # 跑 tools/ 下全部 *-selftest.mjs
 npm run test:list # 只看会跑哪些
+npm run smoke     # 内核升级后先跑这个
 ```
+
+`smoke`（`tools/dev/smoke-kernel.mjs`）走三步：声明 `engines.dsh` 是否接受当前 DSH 版本、目录是否仍列全
+16 个程序、以及一条只读的 `zotero-read` 是否真的答得回来。第一步是离线算术，它只说 bundle **应该**能加载；
+能不能加载由内核裁定——跑完再去 `plugin_manager list_bundles` 看那行 `error` 是否为 null，并且**重启**
+内核（工具表在启动时固化，改完 manifest 不重启是看不到的）。第三步要 Zotero 在跑，没开时打印 `SKIP`。
+改 `engines.dsh` 之前可以先用 `--dsh-version <版本> --range <候选范围>` 问一句。
 
 多数测试是离线的：不需要 Zotero 实例、网络或 DSH 在跑。需要外部 I/O 的部分把 I/O 作为参数注入，
 或通过 `ZOTERO_LOCAL_API` 指向测试自己起的 stub。少数端到端测试要一个正在运行的 Zotero（以及

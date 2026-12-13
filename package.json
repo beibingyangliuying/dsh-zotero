@@ -18,6 +18,7 @@
   },
   "scripts": {
     "test": "node tools/dev/run-selftests.mjs",
+    "smoke": "node tools/dev/smoke-kernel.mjs",
     "test:list": "node tools/dev/run-selftests.mjs --list"
   },
   "dsh": {
