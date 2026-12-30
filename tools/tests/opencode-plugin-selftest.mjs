@@ -34,7 +34,7 @@ import {
   nodeMajorFrom,
   programNames,
   resolveNode,
-} from '../../channel-core.mjs'
+} from '../../core/channel-core.mjs'
 
 let failures = 0
 const check = (condition, label, detail = '') => {

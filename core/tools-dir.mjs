@@ -11,6 +11,6 @@
 import { fileURLToPath } from 'node:url'
 
 /** Absolute directory holding the command-line helpers, forward-slashed, no trailing slash. */
-export const cliToolsDir = fileURLToPath(new URL('./tools/', import.meta.url))
+export const cliToolsDir = fileURLToPath(new URL('../tools/', import.meta.url))
   .replace(/\\/g, '/')
   .replace(/\/+$/, '')

@@ -4,7 +4,7 @@
 //
 // The platform adapter for DSH. Everything that is not about DSH - the catalog, the program white
 // list, the argument passing, the run, the output shaping, the Node lookup - lives in
-// `channel-core.mjs`, shared with the OpenCode adapter in `opencode/plugin.js`. What is left here
+// `core/channel-core.mjs`, shared with the OpenCode adapter in `opencode/plugin.js`. What is left here
 // is exactly the DSH half: the registration row (`name`, `inject`, `apply`), the tool shape the DSH
 // registry validates (`parameters`, `output.render`), and the one line that maps a DSH call into
 // the shared `executeToolCall`, handing it the kernel's cancellation signal.
@@ -22,7 +22,7 @@
 // It does not mount the library, does not keep state, and does not interpret a program's output. It
 // spawns one program, returns what the program printed, and lets the agent read it - the programs own
 // their own refusals and their own exit-code meanings.
-import { TOOL_DESCRIPTION, TOOL_INPUT_SCHEMA, executeToolCall } from './channel-core.mjs'
+import { TOOL_DESCRIPTION, TOOL_INPUT_SCHEMA, executeToolCall } from '../core/channel-core.mjs'
 
 export const name = 'dsh-zotero'
 
@@ -30,7 +30,7 @@ export const name = 'dsh-zotero'
 export const inject = ['tools']
 
 // The shared surface DSH consumers and the self-tests read from this entry point.
-export { catalogText, clip, formatRun, programNames } from './channel-core.mjs'
+export { catalogText, clip, formatRun, programNames } from '../core/channel-core.mjs'
 
 export function apply(ctx) {
   ctx.tools.register({

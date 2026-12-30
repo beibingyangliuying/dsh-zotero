@@ -10,7 +10,7 @@
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { apply, catalogText, clip, formatRun, programNames } from '../../plugin.js'
+import { apply, catalogText, clip, formatRun, programNames } from '../../dsh/plugin.js'
 import { libraryAnswers, libraryOrigin } from './live.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))

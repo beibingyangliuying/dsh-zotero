@@ -6,7 +6,7 @@
 // default export carrying `id` and `setup(ctx)`; tools are registered through
 // `ctx.tool.transform(editor => editor.add(...))`, and the tool executor receives `context.signal`,
 // which is OpenCode's cancellation for this call. Everything the two platforms share - the catalog,
-// the white list, the run, the output shaping - is `channel-core.mjs`, one directory up.
+// the white list, the run, the output shaping - is `core/channel-core.mjs`, one directory up.
 //
 // WHY NO `@opencode/plugin` IMPORT
 //
@@ -28,7 +28,7 @@
 // The program's own cancellation is `context.signal`, handed to the shared runner: when the user
 // stops the call the child is stopped, and a stopped WRITE is reported as exit 3 - "it may have
 // landed, read the record before running it again" - so nothing is blindly retried.
-import { TOOL_DESCRIPTION, TOOL_INPUT_SCHEMA, executeToolCall, isWriteCall } from '../channel-core.mjs'
+import { TOOL_DESCRIPTION, TOOL_INPUT_SCHEMA, executeToolCall, isWriteCall } from '../core/channel-core.mjs'
 
 export default {
   id: 'dsh-zotero',

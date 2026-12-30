@@ -1,8 +1,8 @@
 # dsh-zotero
 
 本地 Zotero、arXiv、书目 REST、索引发现与期刊分区五条通道，形态是**十六个命令行程序**，外面包一层
-**一个**工具。同一套核心同时适配 **DSH** 与 **OpenCode（V2）** 两个平台：两边各是一个薄适配层，
-程序、目录发现、白名单、执行与输出处理都在 `channel-core.mjs` 里只有一份。
+**一个**工具。同一套核心同时适配 **DSH** 与 **OpenCode（V2）** 两个平台：`dsh/` 与 `opencode/`
+各是一个薄适配层，程序、目录发现、白名单、执行与输出处理都在 `core/channel-core.mjs` 里只有一份。
 
 ## 一个工具，十六个程序
 
@@ -38,8 +38,9 @@ dsh plugin --profile web add github:beibingyangliuying/dsh-zotero#v0.5.1
 
 它是 `dsh-autoresearch` 的 **peer**（pnpm 不允许 git 解析的子依赖），所以先装它、再装 preset。
 
-DSH 侧的一切没有变：入口仍是 `plugin.js`（`exports["."]`），`dsh-autoresearch` 仍经
-`import.meta.resolve('@beibingyangliuying/dsh-zotero/tools-dir')` 取 helper 目录，CLI 协议不变。
+DSH 侧的对外契约没有变：入口仍是 `exports["."]`（现在指向 `dsh/plugin.js`），
+`dsh-autoresearch` 仍经 `import.meta.resolve('@beibingyangliuying/dsh-zotero/tools-dir')` 取 helper
+目录，CLI 协议不变。
 
 ## OpenCode 安装与使用（V2）
 
@@ -72,7 +73,7 @@ opencode plugin add @beibingyangliuying/dsh-zotero
 opencode plugin add github:beibingyangliuying/dsh-zotero#v0.5.1
 ```
 
-三种方式加载的都是同一个 `./server` 入口；打包产物（`npm pack`）里包含 `channel-core.mjs`、
+三种方式加载的都是同一个 `./server` 入口；打包产物（`npm pack`）里包含 `core/channel-core.mjs`、
 `opencode/plugin.js` 与全部 `tools/`，适配层用包内相对路径取共享核心，不依赖开发工作区才有的路径。
 
 ### 配置：Node 从哪里来
@@ -108,7 +109,7 @@ opencode
 
 | | DSH | OpenCode |
 |---|---|---|
-| 入口 | `plugin.js`（`exports["."]`，cordis `apply`） | `opencode/plugin.js`（`exports["./server"]`，V2 `setup`） |
+| 入口 | `dsh/plugin.js`（`exports["."]`，cordis `apply`） | `opencode/plugin.js`（`exports["./server"]`，V2 `setup`） |
 | 注册方式 | `ctx.tools.register` | `ctx.tool.transform(editor.add)` |
 | 写操作门控 | 无（程序自己 dry-run） | `ctx.permission.assert`（action `zotero-write`） |
 | Node 来源 | `process.execPath`（内核即 Node） | 解析器：`ZOTERO_NODE` → PATH → 标准目录 |

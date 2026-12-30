@@ -4,16 +4,16 @@
   "description": "External channel helpers for the dsh-autoresearch workbench: local Zotero, arXiv, bibliographic REST, index discovery and journal ranking, shipped as command-line programs behind one discovery tool.",
   "license": "MIT",
   "type": "module",
-  "main": "./plugin.js",
+  "main": "./dsh/plugin.js",
   "engines": {
     "dsh": ">=0.2.0-rc.2 <0.5.0-0",
     "node": ">=20"
   },
   "exports": {
-    ".": "./plugin.js",
-    "./plugin.js": "./plugin.js",
+    ".": "./dsh/plugin.js",
+    "./plugin.js": "./dsh/plugin.js",
     "./server": "./opencode/plugin.js",
-    "./tools-dir": "./tools-dir.js",
+    "./tools-dir": "./core/tools-dir.mjs",
     "./tools/*": "./tools/*",
     "./package.json": "./package.json"
   },
@@ -24,7 +24,7 @@
   },
   "dsh": {
     "bundle": {
-      "patch": "./cordis.patch.yml"
+      "patch": "./dsh/cordis.patch.yml"
     }
   },
   "dependencies": {

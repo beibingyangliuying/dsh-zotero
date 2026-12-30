@@ -3,7 +3,7 @@
 //
 // WHY THIS FILE EXISTS
 //
-// DSH (plugin.js) and OpenCode (opencode/plugin.js) are two platform adapters over one set of
+// DSH (dsh/plugin.js) and OpenCode (opencode/plugin.js) are two platform adapters over one set of
 // sixteen command-line programs. Everything that is not about a platform - which programs exist,
 // what the catalog says, how a call becomes an `execFile`, what a finished run looks like, how a
 // stopped write is reported - lives here once. Each adapter keeps only its own registration shape,
@@ -20,8 +20,8 @@ import { existsSync, readdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** The directory the sixteen programs live in, next to this module. */
-const PACKAGE_ROOT = fileURLToPath(new URL('./', import.meta.url))
+/** The package root, one level up from this module's `core/` directory. */
+const PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url))
 const DEFAULT_TOOLS_DIR = join(PACKAGE_ROOT, 'tools')
 
 /**
