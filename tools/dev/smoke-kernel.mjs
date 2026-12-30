@@ -27,7 +27,8 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { apply, programNames } from '../../dsh/plugin.js'
+import { apply } from '../../dsh/plugin.js'
+import { programNames } from '../../core/channel-core.mjs'
 import { libraryAnswers, libraryOrigin } from '../tests/live.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))

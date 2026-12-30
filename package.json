@@ -11,7 +11,6 @@
   },
   "exports": {
     ".": "./dsh/plugin.js",
-    "./plugin.js": "./dsh/plugin.js",
     "./server": "./opencode/plugin.js",
     "./tools-dir": "./core/tools-dir.mjs",
     "./tools/*": "./tools/*",

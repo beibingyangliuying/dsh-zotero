@@ -29,9 +29,6 @@ export const name = 'dsh-zotero'
 /** The tool registry this row contributes to. */
 export const inject = ['tools']
 
-// The shared surface DSH consumers and the self-tests read from this entry point.
-export { catalogText, clip, formatRun, programNames } from '../core/channel-core.mjs'
-
 export function apply(ctx) {
   ctx.tools.register({
     name: 'zotero',
