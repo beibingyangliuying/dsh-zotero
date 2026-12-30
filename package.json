@@ -12,6 +12,7 @@
   "exports": {
     ".": "./plugin.js",
     "./plugin.js": "./plugin.js",
+    "./server": "./opencode/plugin.js",
     "./tools-dir": "./tools-dir.js",
     "./tools/*": "./tools/*",
     "./package.json": "./package.json"
