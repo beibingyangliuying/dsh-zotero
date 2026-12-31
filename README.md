@@ -70,7 +70,7 @@ opencode plugin add @beibingyangliuying/dsh-zotero
 或直接从仓库安装（无需先发布）：
 
 ```console
-opencode plugin add github:beibingyangliuying/dsh-zotero#v0.5.1
+opencode plugin add github:beibingyangliuying/dsh-zotero#v0.6.0
 ```
 
 三种方式加载的都是同一个 `./server` 入口；打包产物（`npm pack`）里包含 `core/channel-core.mjs`、
